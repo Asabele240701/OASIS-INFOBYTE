@@ -1,0 +1,42 @@
+# Foldridge
+
+A low-poly free-flight game: fly a small glider around a faceted island. Built with React, TanStack Start and three.js.
+
+## Run it
+
+Needs Node.js 22 or newer.
+
+```sh
+npm install
+npm run dev
+```
+
+Open http://localhost:8080. To play on a phone, keep it running and open `http://<your-computer-ip>:8080` on the same Wi-Fi.
+
+## Controls
+
+Pick **PC** or **Smartphone** on the start screen.
+
+| Action | PC | Smartphone |
+| --- | --- | --- |
+| Look / aim | Mouse | Drag the screen |
+| Thrust / brake | W / S | Left stick up / down |
+| Turn | A / D | Left stick left / right |
+| Rise / sink | Space / Shift | Rise / Sink buttons |
+| Pause | Esc | Pause button |
+| Respawn | R, or Respawn in the pause menu | Respawn in the pause menu |
+| Wireframe / day-night | F / L | Wire / Day buttons |
+
+A gamepad works too: left stick flies, right stick looks.
+
+## Graphics and performance
+
+- **High / Low** button: High adds real-time shadows and full resolution; Low is lighter for phones.
+- Rendering is capped at 60 fps. If a device can't hold 60, quality steps down automatically (shadow detail, then resolution, then shadows off) and back up when there is headroom. The number under the speed bar is the live frame rate.
+
+## Code
+
+- `src/game/FlightScene.tsx` — game loop, input, HUD
+- `src/game/createWorld.ts` — scene, terrain, sky, water, shadows, vegetation
+- `src/game/sim.ts` — flight physics
+- `src/game/perf.ts` — 60 fps limiter and automatic quality (tests in `perf.test.ts`)
