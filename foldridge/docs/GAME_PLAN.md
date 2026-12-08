@@ -74,7 +74,8 @@ What exists and matters for planning:
 - `src/game/perf.ts` — 60 fps frame limiter + quality governor (tested).
 - `src/game/FlightScene.tsx` — **~940-line monolith**: input, game loop, camera, HUD and menus in one component.
   This must be split before features pile on (Milestone 0).
-- World scale: island ≈ 400 m across, terrain up to ≈ 33 m high. **At 46 m/s it is crossed in ~9 s.**
+- World scale: **one island**, measured at ≈ 300 × 285 m of land (≈ 62,500 m²), peak ≈ 27 m, inside a 460 m terrain square.
+  **At 46 m/s it is crossed in ~7 s.**
   M1 courses weave around this island; M3 grows the world.
 - Settings stored in `localStorage["foldridge-v1"]`: wireframe, night, controls, quality.
 - Known issues to fix in M0: Ctrl is a "sink" key (Ctrl+W closes the tab); resume after Esc sometimes stays paused.
@@ -362,7 +363,7 @@ retry, change settings, and it all holds 60 fps on reference devices.
 - **Landmarks:** lighthouse (east cape), grass airstrip (spawn), fishing village + pier, stone arch on the ridge,
   shipwreck on the reef. Each anchors a course and a landing challenge.
 - **World growth:** archipelago of 3 islands (~3 km across). Terrain in 128 m chunks with 3 LOD rings,
-  vegetation per chunk, streamed around the player. Removes the "9-second island" limit.
+  vegetation per chunk, streamed around the player. Removes the "7-second island" limit.
 
 ### M4 — PC release polish
 
