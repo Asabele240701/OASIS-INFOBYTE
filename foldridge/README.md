@@ -40,3 +40,7 @@ A gamepad works too: left stick flies, right stick looks.
 - `src/game/createWorld.ts` — scene, terrain, sky, water, shadows, vegetation
 - `src/game/sim.ts` — flight physics
 - `src/game/perf.ts` — 60 fps limiter and automatic quality (tests in `perf.test.ts`)
+
+## Roadmap
+
+See [docs/GAME_PLAN.md](docs/GAME_PLAN.md) for the full design and production plan.
