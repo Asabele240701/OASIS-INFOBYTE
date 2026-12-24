@@ -1,83 +1,28 @@
-import { ISLANDS, WATER, bandHeight, drawnHeightAt as heightAt, type Island } from "./terrain.ts";
+import { ISLANDS, VILLAGES, WATER, heightAt, roadDistance } from "./terrain.ts";
 
 export type Place = { name: string; island: string; x: number; y: number; z: number };
 export type House = { x: number; y: number; z: number; yaw: number; s: number };
 export type Spot = { x: number; z: number; yaw: number };
 
-/** Villages per island. The first two share an island, so the first jobs need no crossing. */
-const VILLAGES: Record<string, string[]> = {
-  Foldridge: ["Saltmarsh", "Highfold"],
-  Emberholt: ["Cinder Row"],
-  Longmere: ["Reedwick"],
-  Skerry: ["Gannet Point"],
-};
-const SPACING = 75;
-
-function roughness(x: number, z: number) {
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const h = heightAt(x + Math.cos(a) * 13, z + Math.sin(a) * 13);
-    lo = Math.min(lo, h);
-    hi = Math.max(hi, h);
-  }
-  return lo < WATER + 0.8 ? Infinity : hi - lo;
-}
-
-/** The flattest, lowest well-separated spots on one island, lowest first. */
-function flatSpots(island: Island, count: number) {
-  const spots: { x: number; y: number; z: number; rough: number }[] = [];
-  const reach = island.radius * 0.8;
-  for (let dx = -reach; dx <= reach; dx += 6) {
-    for (let dz = -reach; dz <= reach; dz += 6) {
-      const x = island.x + dx;
-      const z = island.z + dz;
-      const rough = roughness(x, z);
-      if (rough === Infinity) continue;
-      const y = heightAt(x, z);
-      // Prefer green lowland near the shore over bare, slightly flatter hilltops.
-      spots.push({ x, y, z, rough: rough + bandHeight(island, y) * 0.25 });
-    }
-  }
-  spots.sort((a, b) => a.rough - b.rough);
-  const picked: typeof spots = [];
-  for (const s of spots) {
-    if (picked.length === count) break;
-    if (picked.every((p) => Math.hypot(p.x - s.x, p.z - s.z) >= SPACING)) picked.push(s);
-  }
-  return picked.sort((a, b) => a.y - b.y);
-}
-
 export function findPlaces(): Place[] {
-  return ISLANDS.flatMap((island) => {
-    const names = VILLAGES[island.name] ?? [];
-    return flatSpots(island, names.length).map(({ x, y, z }, i) => ({
-      name: names[i],
-      island: island.name,
-      x,
-      y,
-      z,
-    }));
-  });
+  return VILLAGES.map((v) => ({ ...v, y: heightAt(v.x, v.z) }));
 }
 
-/** A few houses around each place, leaving the middle open to park in. */
+/** Four houses round each green, clear of the road, leaving the middle open to park in. */
 export function housesFor(places: Place[]): House[] {
-  return places.flatMap((p, i) =>
-    [0, 1, 2, 3].map((k) => {
-      const a = i * 0.9 + k * 1.25;
-      const x = p.x + Math.cos(a) * 15;
-      const z = p.z + Math.sin(a) * 15;
-      return {
-        x,
-        y: heightAt(x, z),
-        z,
-        yaw: Math.atan2(p.x - x, p.z - z),
-        s: 0.9 + (k % 3) * 0.12,
-      };
-    }),
-  );
+  return places.flatMap((p, i) => {
+    const houses: House[] = [];
+    for (let n = 0; n < 48 && houses.length < 4; n++) {
+      const a = i * 0.9 + (n / 48) * Math.PI * 2;
+      const x = p.x + Math.cos(a) * 16;
+      const z = p.z + Math.sin(a) * 16;
+      if (roadDistance(x, z) < 8.5) continue;
+      if (houses.some((h) => Math.hypot(h.x - x, h.z - z) < 11)) continue;
+      const yaw = Math.atan2(p.x - x, p.z - z);
+      houses.push({ x, y: heightAt(x, z), z, yaw, s: 0.95 + (houses.length % 3) * 0.08 });
+    }
+    return houses;
+  });
 }
 
 export type Garage = { x: number; y: number; z: number; yaw: number };
@@ -94,6 +39,7 @@ export function garagesFor(places: Place[]): Garage[] {
         const x = p.x + Math.cos(a) * far;
         const z = p.z + Math.sin(a) * far;
         if (houses.some((h) => Math.hypot(h.x - x, h.z - z) < 8.5)) continue;
+        if (roadDistance(x, z) < 8) continue;
         let lo = Infinity;
         let hi = -Infinity;
         for (let dx = -3; dx <= 3; dx += 1.5) {

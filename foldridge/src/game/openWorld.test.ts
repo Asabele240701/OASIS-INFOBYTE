@@ -15,7 +15,7 @@ import {
 import { FOR_SALE, MODELS, topSpeed, type ModelId } from "./catalog.ts";
 import { findMoorings, findPlaces, housesFor } from "./places.ts";
 import { createSim } from "./sim.ts";
-import { ISLANDS, WATER, drawnHeightAt as heightAt } from "./terrain.ts";
+import { ISLANDS, WATER, heightAt } from "./terrain.ts";
 
 const DT = 1 / 60;
 const idle: Input = { forward: 0, left: 0, action: false, run: false, use: false, accept: false };

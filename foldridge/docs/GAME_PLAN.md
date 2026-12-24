@@ -141,7 +141,18 @@ levels, escape and fines; map; saved cash and progress; a garage in every villag
 2. People in the villages and light traffic, inside the memory and frame budgets (§9).
 3. A short story: a few named characters and 8–10 written missions.
 4. Engine, footstep and patrol sounds.
-5. Roads between villages, and a harbour on each island.
+5. A harbour on each island. (Coast roads are done.)
+
+---
+
+### 4.3 Visual overhaul (v1.3)
+
+**Built:** textured ground and asphalt coast roads on every island; modelled vehicles, houses and trees; grass; sea with
+depth colour, reflections and foam; sun, clouds and haze; glow, grading and speed blur; six playable characters; a day
+and night cycle of 30 minutes each. Contact shadows and sun shafts run on High only, so the cuts in §4.1 still hold for
+the reference PC.
+
+**Not yet measured:** frame rate on the reference PC. Run "Test graphics speed" there and tune Medium from the result.
 
 ---
 

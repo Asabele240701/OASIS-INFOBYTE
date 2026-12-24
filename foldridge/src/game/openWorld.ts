@@ -5,8 +5,7 @@
 import { MODELS, isForSale, type ModelId } from "./catalog.ts";
 import { garagesFor, type Garage, type Place, type Spot } from "./places.ts";
 import { CLEARANCE, type Sim } from "./sim.ts";
-// People and vehicles stand on the ground as drawn, so they never tilt to bumps you cannot see.
-import { WATER, drawnHeightAt as heightAt } from "./terrain.ts";
+import { WATER, heightAt } from "./terrain.ts";
 
 export type Ride = "foot" | "jeep" | "boat" | "plane";
 

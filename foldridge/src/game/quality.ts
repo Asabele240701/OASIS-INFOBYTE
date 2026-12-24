@@ -21,6 +21,12 @@ export type Preset = {
   /** Hills and clouds cast shadows too, not only the plane, trees and rocks. */
   sceneryShadows: boolean;
   waterSegments: number;
+  /** Grass tufts around the camera. */
+  grass: number;
+  /** Side of the grassy square, in metres. */
+  grassSpan: number;
+  /** Film effects (glow, grading, speed blur); null draws straight to the screen. */
+  effects: { samples: number; occlusion: boolean; shafts: boolean } | null;
 };
 
 export const PRESETS: Record<Quality, Preset> = {
@@ -28,9 +34,12 @@ export const PRESETS: Record<Quality, Preset> = {
     pixelRatioNarrow: 1.75,
     pixelRatioWide: 2,
     shadowMapSize: 2048,
-    shadowRange: 70,
+    shadowRange: 80,
     sceneryShadows: true,
     waterSegments: 160,
+    grass: 30000,
+    grassSpan: 62,
+    effects: { samples: 4, occlusion: true, shafts: true },
   },
   // Built for integrated graphics (Intel UHD / Iris Xe) that share system memory.
   medium: {
@@ -40,6 +49,9 @@ export const PRESETS: Record<Quality, Preset> = {
     shadowRange: 45,
     sceneryShadows: false,
     waterSegments: 80,
+    grass: 11000,
+    grassSpan: 42,
+    effects: { samples: 2, occlusion: false, shafts: false },
   },
   low: {
     pixelRatioNarrow: 1,
@@ -48,6 +60,9 @@ export const PRESETS: Record<Quality, Preset> = {
     shadowRange: 45,
     sceneryShadows: false,
     waterSegments: 80,
+    grass: 0,
+    grassSpan: 42,
+    effects: null,
   },
 };
 

@@ -9,6 +9,7 @@ import {
   createWorld,
   graphicsName,
   pixelRatioFor,
+  renderWorld,
   setQuality,
   setShadowMapSize,
   updateWorld,
@@ -25,6 +26,9 @@ import {
   stepsFor,
   type Quality,
 } from "./quality";
+import { CharacterPanel } from "./CharacterPanel";
+import { CHARACTERS, isCharacter, type CharacterId } from "./characters";
+import { MORNING, advance, darkness, isNight, readClock, skipAhead } from "./daynight";
 import { GaragePanel, type GarageView } from "./GaragePanel";
 import { isForSale, type ModelId } from "./catalog";
 import { MiniMap } from "./OpenHud";
@@ -45,7 +49,7 @@ import {
   type OpenWorld,
   type Ride,
 } from "./openWorld";
-import { findMoorings, findPlaces, housesFor } from "./places";
+import { findMoorings, findPlaces, garagesFor, housesFor } from "./places";
 import { held, stepSim, type Sim } from "./sim";
 import { WATER, heightAt, islandAt } from "./terrain";
 
@@ -70,7 +74,9 @@ type ControlMode = "pc" | "phone";
 /** controls is null until the player picks one; until then it is guessed from the device. */
 type Settings = {
   wireframe: boolean;
-  night: boolean;
+  /** Seconds into the day and night cycle. */
+  clock: number;
+  character: CharacterId;
   controls: ControlMode | null;
   /** null until the player picks; until then it is chosen from the graphics chip. */
   quality: Quality | null;
@@ -78,7 +84,8 @@ type Settings = {
 
 const DEFAULT_SETTINGS: Settings = {
   wireframe: false,
-  night: false,
+  clock: MORNING,
+  character: "juno",
   controls: null,
   quality: null,
 };
@@ -89,13 +96,15 @@ function loadSettings(): Settings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as {
       wireframe?: unknown;
-      night?: unknown;
+      clock?: unknown;
+      character?: unknown;
       controls?: unknown;
       quality?: unknown;
     };
     return {
       wireframe: parsed.wireframe === true,
-      night: parsed.night === true,
+      clock: readClock(parsed.clock),
+      character: isCharacter(parsed.character) ? parsed.character : "juno",
       controls: parsed.controls === "pc" || parsed.controls === "phone" ? parsed.controls : null,
       quality: isQuality(parsed.quality) ? parsed.quality : null,
     };
@@ -440,6 +449,10 @@ export function FlightScene() {
   const [ride, setRide] = useState<Ride>("foot");
   const [prompt, setPrompt] = useState("");
   const [offer, setOffer] = useState("");
+  const [character, setCharacter] = useState<CharacterId>("juno");
+  const [choosing, setChoosing] = useState(false);
+  const choosingRef = useRef(false);
+  const wearRef = useRef<((id: CharacterId, fine?: boolean) => void) | null>(null);
   const [atGarage, setAtGarage] = useState(false);
   const [garage, setGarage] = useState<GarageView | null>(null);
   const garageOpen = useRef(false);
@@ -470,6 +483,19 @@ export function FlightScene() {
     persist(settingsRef.current);
   }
 
+  function chooseCharacter(next: CharacterId) {
+    settingsRef.current = { ...settingsRef.current, character: next };
+    setCharacter(next);
+    wearRef.current?.(next, true);
+    persist(settingsRef.current);
+  }
+
+  function showCharacters(open: boolean) {
+    choosingRef.current = open;
+    wearRef.current?.(character, open);
+    setChoosing(open);
+  }
+
   function chooseQuality(next: Quality) {
     settingsRef.current = { ...settingsRef.current, quality: next };
     setQualityState(next);
@@ -491,9 +517,8 @@ export function FlightScene() {
   }
 
   function toggleNight() {
-    const next = !settingsRef.current.night;
-    settingsRef.current = { ...settingsRef.current, night: next };
-    setNight(next);
+    settingsRef.current.clock = skipAhead(settingsRef.current.clock);
+    setNight(isNight(settingsRef.current.clock));
     persist(settingsRef.current);
   }
 
@@ -570,14 +595,15 @@ export function FlightScene() {
     touchRef.current = mode === "phone";
     setControlsState(mode);
     setWireframe(saved.wireframe);
-    setNight(saved.night);
+    setNight(isNight(saved.clock));
+    setCharacter(saved.character);
 
     const places = findPlaces();
     const houses = housesFor(places);
     let world: World;
     let startQuality: Quality;
     try {
-      world = createWorld(host, live, places, "medium");
+      world = createWorld(host, places, [...houses, ...garagesFor(places)], "medium");
       const name = graphicsName(world);
       // The main pointer decides: a laptop with a touchscreen is not a phone.
       const phone = window.matchMedia("(pointer: coarse)").matches;
@@ -586,7 +612,7 @@ export function FlightScene() {
       setGpu(name);
       setQualityState(startQuality);
       setQuality(world, startQuality);
-      applyMood(world, saved.night);
+      applyMood(world, darkness(saved.clock));
       for (const mesh of world.terrain) {
         mesh.material = saved.wireframe ? world.wireMat : world.solidMat;
       }
@@ -604,7 +630,8 @@ export function FlightScene() {
     );
     goHome(open, live);
     openRef.current = open;
-    const openScene = createOpenScene(world.scene, houses, open);
+    const openScene = createOpenScene(world.scene, houses, open, saved.character);
+    wearRef.current = openScene.setCharacter;
     if (window.__controlsTest) {
       window.__controlsTest.open = open;
       window.__controlsTest.getYaw = () => playerAt(open, live).yaw;
@@ -673,7 +700,10 @@ export function FlightScene() {
     let acceptPad = false;
     let lastShot = "";
     const focus = new Vector3();
-    let appliedNight = saved.night;
+    let dark = darkness(saved.clock);
+    let shownNight = isNight(saved.clock);
+    let savedClock = saved.clock;
+    let facing: number | null = null;
     let appliedWire = saved.wireframe;
     let appliedQuality = startQuality;
     let testing = false;
@@ -714,9 +744,24 @@ export function FlightScene() {
       const raw = Math.min(0.1, (now - last) / 1000);
       last = now;
 
-      if (settingsRef.current.night !== appliedNight) {
-        appliedNight = settingsRef.current.night;
-        applyMood(world, appliedNight);
+      // The clock runs while you play. Skipping ahead with the button eases over a few seconds.
+      if (live.flying && !live.paused && !benchRef.current) {
+        settingsRef.current.clock = advance(settingsRef.current.clock, raw);
+      }
+      const clockNow = settingsRef.current.clock;
+      const wantDark = darkness(clockNow);
+      if (wantDark !== dark) {
+        const most = raw / 3;
+        dark += clamp(wantDark - dark, -most, most);
+        applyMood(world, dark);
+      }
+      if (isNight(clockNow) !== shownNight) {
+        shownNight = isNight(clockNow);
+        setNight(shownNight);
+      }
+      if (Math.abs(clockNow - savedClock) > 10) {
+        savedClock = clockNow;
+        persist(settingsRef.current);
       }
       if (test) {
         const was = test.quality;
@@ -783,7 +828,7 @@ export function FlightScene() {
             );
             const ease = 1 - Math.exp(-raw * (Math.abs(body.speed) > 1 ? 3 : 0));
             open.camYaw += off * ease;
-            open.camPitch += (-0.24 - open.camPitch) * ease;
+            open.camPitch += (-0.16 - open.camPitch) * ease;
           }
         }
       }
@@ -834,22 +879,44 @@ export function FlightScene() {
       }
 
       const title = !live.flying && !running;
-      if (!reduce) world.clouds.rotation.y += raw * 0.015;
       const inPlane = open.ride === "plane" || Boolean(running);
       if (inPlane && !live.paused) world.prop.rotation.z += Math.max(live.speed, 14) * raw * 0.9;
 
       applyPose(world.craft, ryaw, rpitch, rroll);
       world.craft.position.set(rx, ry, rz);
-      openScene.update(a, playing ? raw : 0, now / 1000, playing);
+      openScene.update(a, playing ? raw : 0, now / 1000, playing, {
+        x: world.camera.position.x,
+        z: world.camera.position.z,
+        height: canvas.height,
+        dark,
+        facing,
+        sliding: held(live, "Space") || live.climb || live.padClimb,
+      });
 
       const body = playerAt(open, live);
       let follow = 5.2;
-      if (title) {
+      facing = null;
+      if (title && choosingRef.current) {
+        // Portrait: stand the character in the sun and turn them slowly. The panel covers the
+        // left of a wide screen or the bottom of a tall one, so aim to the other side.
+        const w = open.walker;
+        const wide = canvas.clientWidth > canvas.clientHeight;
+        facing = 0.75 + (reduce ? 0 : Math.sin(now * 0.0006) * 0.55);
+        focus.set(w.x, w.y, w.z);
+        const dist = wide ? 2.6 : 4.4;
+        desired.set(w.x + Math.sin(0.75) * dist, w.y + 1.35, w.z + Math.cos(0.75) * dist);
+        look.set(w.x, w.y + (wide ? 0.95 : 0.45), w.z);
+        if (wide) {
+          look.x -= Math.cos(0.75) * 0.75;
+          look.z += Math.sin(0.75) * 0.75;
+        }
+        follow = 1000;
+      } else if (title) {
         // Slow turn around the first village.
         const p = places[0];
         const angle = 2.4 + (reduce ? 0 : now * 0.00006);
         focus.set(p.x, p.y, p.z);
-        desired.set(p.x + Math.sin(angle) * 40, p.y + 17, p.z + Math.cos(angle) * 40);
+        desired.set(p.x + Math.sin(angle) * 34, p.y + 19, p.z + Math.cos(angle) * 34);
         look.set(p.x, p.y + 1, p.z);
       } else if (inPlane) {
         writeForward(ryaw, rpitch, forward);
@@ -861,21 +928,22 @@ export function FlightScene() {
         const b = open.ride === "foot" ? open.walker : (body as typeof open.walker);
         const foot = open.ride === "foot";
         focus.set(b.px + (b.x - b.px) * a, b.py + (b.y - b.py) * a, b.pz + (b.z - b.pz) * a);
-        const dist = foot ? 5.4 : open.ride === "jeep" ? 9 : 12;
+        const dist = foot ? 4.2 : open.ride === "jeep" ? 6.4 : 9.5;
         writeForward(open.camYaw, open.camPitch, forward);
-        look.set(focus.x, focus.y + (foot ? 1.7 : 2), focus.z);
+        look.set(focus.x, focus.y + (foot ? 1.55 : 1.35), focus.z);
         desired.copy(look).addScaledVector(forward, -dist);
         follow = foot ? 16 : 9;
       }
       const floor =
-        Math.max(heightAt(desired.x, desired.z), WATER) + (inPlane || title ? 1.5 : 0.6);
+        Math.max(heightAt(desired.x, desired.z), WATER) +
+        (inPlane || (title && !choosingRef.current) ? 1.5 : 0.6);
       if (desired.y < floor) desired.y = floor;
       if (inPlane && live.impact > 0) {
         desired.x += Math.sin(now * 0.05) * live.impact * 0.16;
         desired.y += Math.cos(now * 0.07) * live.impact * 0.08;
       }
 
-      const shot = title ? "title" : running ? "test" : "play";
+      const shot = title ? (choosingRef.current ? "portrait" : "title") : running ? "test" : "play";
       // Cut between title, speed test and play, and after a teleport; otherwise glide.
       if (shot !== lastShot || world.camera.position.distanceToSquared(desired) > 60 * 60) {
         lastShot = shot;
@@ -928,8 +996,8 @@ export function FlightScene() {
       }
       if (planeModel(open) !== shownPlane) {
         shownPlane = planeModel(open);
-        world.livery.body.color.set(shownPlane === "swift" ? "#e0a92e" : "#e2ded3");
-        world.livery.trim.color.set(shownPlane === "swift" ? "#26406e" : "#c46a4a");
+        world.livery.body.color.set(shownPlane === "swift" ? "#f2b01e" : "#ece8dc");
+        world.livery.trim.color.set(shownPlane === "swift" ? "#14316b" : "#c8402a");
       }
       const key = `${open.cash}|${open.jobIndex}|${open.owned}`;
       if (key !== savedKey) {
@@ -937,7 +1005,14 @@ export function FlightScene() {
         saveProgress(open);
       }
 
-      world.renderer.render(world.scene, world.camera);
+      // A wider lens and blur at the edges sell speed.
+      const rush = playing && open.ride !== "foot" ? clamp((speed - 12) / 34, 0, 1) : 0;
+      const fov = 60 + rush * 18;
+      if (Math.abs(world.camera.fov - fov) > 0.05) {
+        world.camera.fov += (fov - world.camera.fov) * (1 - Math.exp(-raw * 3));
+        world.camera.updateProjectionMatrix();
+      }
+      renderWorld(world, reduce ? 0 : rush);
     };
     raf = requestAnimationFrame(frame);
     setReady(true);
@@ -1013,9 +1088,8 @@ export function FlightScene() {
         return;
       }
       if (e.code === "KeyL" && !e.repeat) {
-        const next = !settingsRef.current.night;
-        settingsRef.current = { ...settingsRef.current, night: next };
-        setNight(next);
+        settingsRef.current.clock = skipAhead(settingsRef.current.clock);
+        setNight(isNight(settingsRef.current.clock));
         persist(settingsRef.current);
         return;
       }
@@ -1290,7 +1364,15 @@ export function FlightScene() {
         />
       ) : null}
 
-      {!flying && !bench ? (
+      {!flying && choosing ? (
+        <CharacterPanel
+          value={character}
+          onChange={chooseCharacter}
+          onClose={() => showCharacters(false)}
+        />
+      ) : null}
+
+      {!flying && !bench && !choosing ? (
         <div className="hud-bottom pointer-events-none absolute inset-0 z-20 flex items-end justify-center">
           <div className="overlay-card pointer-events-auto max-h-full w-full max-w-md overflow-auto rounded-3xl border border-line bg-surface p-4">
             <p className="text-xs font-medium tracking-widest text-muted uppercase">
@@ -1317,6 +1399,13 @@ export function FlightScene() {
                   onClick={start}
                 >
                   Play
+                </button>
+                <button
+                  type="button"
+                  className="press mt-2 h-11 w-full rounded-lg border border-line bg-bg text-sm font-medium text-fg"
+                  onClick={() => showCharacters(true)}
+                >
+                  Character: {CHARACTERS[character].name}
                 </button>
                 <button
                   type="button"
