@@ -1,12 +1,11 @@
+import { MODELS } from "./catalog.ts";
 import { heightAt, WATER } from "./terrain.ts";
 
 export const CLEARANCE = 1.55;
 
 const GRAVITY = 4.2;
-const THRUST = 40;
 const LIFT = 18;
 const DRAG = 0.4;
-const MAX_SPEED = 46;
 const TURN = 2.1;
 const MOUSE = 0.00215;
 const PITCH_LIMIT = 1.02;
@@ -26,6 +25,9 @@ export type Sim = {
   agl: number;
   grounded: boolean;
   impact: number;
+  /** Set by the plane model being flown. */
+  maxSpeed: number;
+  thrust: number;
   flying: boolean;
   paused: boolean;
   hadLock: boolean;
@@ -96,6 +98,8 @@ export function createSim(): Sim {
     agl: 18,
     grounded: false,
     impact: 0,
+    maxSpeed: MODELS.plane.max,
+    thrust: MODELS.plane.power,
     flying: false,
     paused: false,
     hadLock: false,
@@ -195,9 +199,9 @@ export function stepSim(sim: Sim, dt: number) {
   thrust += sim.thrustAxis + sim.padThrust;
   thrust = clamp(thrust, -1, 1);
 
-  sim.vx += fx * thrust * THRUST * dt;
-  sim.vy += fy * thrust * THRUST * dt;
-  sim.vz += fz * thrust * THRUST * dt;
+  sim.vx += fx * thrust * sim.thrust * dt;
+  sim.vy += fy * thrust * sim.thrust * dt;
+  sim.vz += fz * thrust * sim.thrust * dt;
 
   if (sim.climb || sim.padClimb || held(sim, "Space")) sim.vy += LIFT * dt;
   if (sim.descend || sim.padDescend || held(sim, "ShiftLeft", "ShiftRight")) {
@@ -221,9 +225,9 @@ export function stepSim(sim: Sim, dt: number) {
   sim.vz *= drag;
 
   const sp2 = sim.vx * sim.vx + sim.vy * sim.vy + sim.vz * sim.vz;
-  const max2 = MAX_SPEED * MAX_SPEED;
+  const max2 = sim.maxSpeed * sim.maxSpeed;
   if (sp2 > max2) {
-    const scale = MAX_SPEED / Math.sqrt(sp2);
+    const scale = sim.maxSpeed / Math.sqrt(sp2);
     sim.vx *= scale;
     sim.vy *= scale;
     sim.vz *= scale;

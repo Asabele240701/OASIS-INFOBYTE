@@ -133,11 +133,11 @@ The style is modern open-world action: go anywhere, use any vehicle, choose your
 names and jobs are Foldridge's own.
 
 **Built:** four islands with five villages; walking, jeeps, boats, floatplane; three job types; patrol with alert
-levels, escape and fines; map; saved cash and progress. This covers part of steps 4 and 5 above.
+levels, escape and fines; map; saved cash and progress; a garage in every village selling four vehicles. This covers part of steps 4 and 5 above.
 
 **Next, in order**
 
-1. Something to spend cash on: faster vehicles, paint, a house to start from.
+1. More to spend cash on: paint, and a house to start from. (Vehicles are done.)
 2. People in the villages and light traffic, inside the memory and frame budgets (§9).
 3. A short story: a few named characters and 8–10 written missions.
 4. Engine, footstep and patrol sounds.

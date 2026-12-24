@@ -2,7 +2,8 @@
  * Open-island play: walk, drive, fly, take jobs, and shake off the patrol.
  * Pure rules with a fixed step and no randomness, so it can be tested without a renderer.
  */
-import type { Place, Spot } from "./places.ts";
+import { MODELS, isForSale, type ModelId } from "./catalog.ts";
+import { garagesFor, type Garage, type Place, type Spot } from "./places.ts";
 import { CLEARANCE, type Sim } from "./sim.ts";
 // People and vehicles stand on the ground as drawn, so they never tilt to bumps you cannot see.
 import { WATER, drawnHeightAt as heightAt } from "./terrain.ts";
@@ -24,6 +25,8 @@ export type Body = {
   pz: number;
   pyaw: number;
 };
+
+export type Vehicle = Body & { model: ModelId };
 
 export type Obstacle = { x: number; z: number; r: number };
 
@@ -54,8 +57,11 @@ export type Job = {
 export type OpenWorld = {
   ride: Ride;
   walker: Body;
-  jeeps: Body[];
-  boats: Body[];
+  jeeps: Vehicle[];
+  boats: Vehicle[];
+  /** Bought models. Buying the Swift upgrades the one plane. */
+  owned: ModelId[];
+  garages: Garage[];
   /** Which jeep or boat is being driven. */
   driving: number;
   patrols: (Body & { stuck: number })[];
@@ -77,8 +83,7 @@ export type OpenWorld = {
   obstacles: Map<string, Obstacle[]>;
 };
 
-export const JEEP_MAX = 26;
-export const BOAT_MAX = 30;
+const GARAGE_REACH = 8;
 const BOARD_BOAT = 11;
 const PATROL_MAX = 21;
 const WALK = 4.5;
@@ -186,6 +191,7 @@ export function stepCar(
   max: number,
   grid: Map<string, Obstacle[]>,
   dt: number,
+  power = 15,
 ) {
   remember(b);
   const fx = -Math.sin(b.yaw);
@@ -196,7 +202,7 @@ export function stepCar(
   const airborne = b.y > before + 0.35;
 
   if (!airborne) {
-    if (forward > 0) b.speed += (b.speed < 0 ? 26 : 15 * (1 - b.speed / max)) * forward * dt;
+    if (forward > 0) b.speed += (b.speed < 0 ? 26 : power * (1 - b.speed / max)) * forward * dt;
     else if (forward < 0) b.speed += (b.speed > 0 ? 26 : 9 * (1 + b.speed / 8)) * forward * dt;
     b.speed -= slope * 7 * dt;
     b.speed *= Math.exp(-(handbrake ? 2.4 : forward === 0 ? 0.7 : 0.12) * dt);
@@ -246,9 +252,10 @@ export function stepCar(
 }
 
 /** Boats float level, coast a long way, and stop at the beach. */
-export function stepBoat(b: Body, forward: number, left: number, dt: number) {
+export function stepBoat(b: Vehicle, forward: number, left: number, dt: number) {
+  const { max, power } = MODELS[b.model];
   remember(b);
-  if (forward > 0) b.speed += 11 * (1 - b.speed / BOAT_MAX) * forward * dt;
+  if (forward > 0) b.speed += power * (1 - b.speed / max) * forward * dt;
   else if (forward < 0) b.speed += (b.speed > 0 ? 14 : 6 * (1 + b.speed / 6)) * forward * dt;
   b.speed *= Math.exp(-(forward === 0 ? 0.5 : 0.08) * dt);
   if (forward === 0 && Math.abs(b.speed) < 0.3) b.speed = 0;
@@ -262,7 +269,7 @@ export function stepBoat(b: Body, forward: number, left: number, dt: number) {
   } else b.speed *= -0.15;
   b.y = WATER;
   const ease = Math.min(1, dt * 4);
-  b.pitch += (clamp(b.speed / BOAT_MAX, 0, 1) * 0.12 - b.pitch) * ease;
+  b.pitch += (clamp(b.speed / max, 0, 1) * 0.12 - b.pitch) * ease;
   b.roll += (left * grip * 0.22 - b.roll) * ease;
 }
 
@@ -330,13 +337,17 @@ export function createOpenWorld(
   places: Place[],
   moorings: Spot[],
   obstacles: Obstacle[],
-  saved: { cash: number; jobIndex: number },
+  saved: { cash: number; jobIndex: number; owned?: ModelId[] },
 ): OpenWorld {
   const home = places[0];
+  const garages = garagesFor(places);
+  const owned = (saved.owned ?? []).filter(isForSale);
   return {
     ride: "plane",
     walker: makeBody(home.x, home.z, 0),
-    ...freshVehicles(places, moorings),
+    ...freshVehicles(places, moorings, owned),
+    owned,
+    garages,
     driving: 0,
     patrols: [],
     camYaw: 0,
@@ -353,22 +364,43 @@ export function createOpenWorld(
     messageFor: 0,
     places,
     moorings,
-    obstacles: indexObstacles(obstacles),
+    obstacles: indexObstacles([...obstacles, ...garages.map((g) => ({ x: g.x, z: g.z, r: 3 }))]),
   };
 }
 
-/** A jeep in the first village of each island, and a boat at each mooring. */
-function freshVehicles(places: Place[], moorings: Spot[]) {
+function carAt(x: number, z: number, model: ModelId): Vehicle {
+  const car = { ...makeBody(x, z, 0), model };
+  // Let it settle onto the slope.
+  for (let i = 0; i < 60; i++) stepCar(car, 0, 0, true, 1, new Map(), 1 / 60);
+  return car;
+}
+
+function boatAt(spot: Spot, model: ModelId): Vehicle {
+  return { ...makeBody(spot.x, spot.z, spot.yaw), y: WATER, py: WATER, model };
+}
+
+/** Water next to a mooring, still close enough to the beach to board. */
+function berthBeside(m: Spot): Spot {
+  for (const side of [1, -1]) {
+    for (const out of [0, 2, 4, -2]) {
+      const x = m.x - Math.cos(m.yaw) * 5 * side - Math.sin(m.yaw) * out;
+      const z = m.z + Math.sin(m.yaw) * 5 * side - Math.cos(m.yaw) * out;
+      if (isWater(x, z) && shoreNear(x, z)) return { x, z, yaw: m.yaw };
+    }
+  }
+  return { x: m.x - Math.sin(m.yaw) * 6, z: m.z - Math.cos(m.yaw) * 6, yaw: m.yaw };
+}
+
+/** A jeep per island and a boat per mooring, plus everything bought, at the first village. */
+function freshVehicles(places: Place[], moorings: Spot[], owned: ModelId[]) {
   const firsts = places.filter((p, i) => places.findIndex((q) => q.island === p.island) === i);
-  return {
-    jeeps: firsts.map((p) => {
-      const jeep = makeBody(p.x - 4, p.z + 3, 0);
-      // Let it settle onto the slope.
-      for (let i = 0; i < 60; i++) stepCar(jeep, 0, 0, true, JEEP_MAX, new Map(), 1 / 60);
-      return jeep;
-    }),
-    boats: moorings.map((m) => ({ ...makeBody(m.x, m.z, m.yaw), y: WATER, py: WATER })),
-  };
+  const jeeps = firsts.map((p) => carAt(p.x - 4, p.z + 3, "jeep"));
+  const boats = moorings.map((m) => boatAt(m, "boat"));
+  const home = places[0];
+  if (owned.includes("buggy")) jeeps.push(carAt(home.x - 4.5, home.z - 3, "buggy"));
+  if (owned.includes("roadster")) jeeps.push(carAt(home.x + 1, home.z + 7, "roadster"));
+  if (owned.includes("speedboat")) boats.push(boatAt(berthBeside(moorings[0]), "speedboat"));
+  return { jeeps, boats };
 }
 
 function say(o: OpenWorld, text: string) {
@@ -391,14 +423,26 @@ function parkPlane(sim: Sim, x: number, z: number, yaw: number) {
   sim.impact = 0;
 }
 
+/** Makes the plane fly like the best one owned. */
+function fitPlane(o: OpenWorld, sim: Sim) {
+  const model = MODELS[planeModel(o)];
+  sim.maxSpeed = model.max;
+  sim.thrust = model.power;
+}
+
+export function planeModel(o: OpenWorld): ModelId {
+  return o.owned.includes("swift") ? "swift" : "plane";
+}
+
 /** Back to the first village on foot, with every vehicle returned to its place. */
 export function goHome(o: OpenWorld, sim: Sim) {
   const p = o.places[0];
   const face = 0;
   o.ride = "foot";
   o.walker = makeBody(p.x, p.z, face);
-  Object.assign(o, freshVehicles(o.places, o.moorings));
+  Object.assign(o, freshVehicles(o.places, o.moorings, o.owned));
   parkPlane(sim, p.x + 6, p.z + 1, face);
+  fitPlane(o, sim);
   o.camYaw = face;
   o.camPitch = -0.2;
   o.patrols = [];
@@ -495,6 +539,74 @@ function interact(o: OpenWorld, sim: Sim) {
 export function jobOffered(o: OpenWorld, sim: Sim) {
   if (o.leg >= 0 || o.heat > 0 || (o.ride === "plane" && sim.agl > 3)) return false;
   return flat(playerAt(o, sim), o.job.start) < o.job.start.r + (o.ride === "plane" ? 8 : 2);
+}
+
+/** Index of the garage in reach, or -1. Garages stay shut while the patrol is hunting. */
+export function garageAt(o: OpenWorld) {
+  if (o.heat > 0 || (o.ride !== "foot" && o.ride !== "jeep")) return -1;
+  const me = o.ride === "foot" ? o.walker : o.jeeps[o.driving];
+  return o.garages.findIndex((g) => flat(me, g) < GARAGE_REACH);
+}
+
+/** Room to park near a garage: dry, level enough, and clear of everything else. */
+function parkingSpot(o: OpenWorld, sim: Sim, garage: number, room: number) {
+  const g = o.garages[garage];
+  const others = [...o.jeeps, o.walker, sim];
+  const solid = [...o.obstacles.values()].flat().filter((s) => flat(s, g) < 40);
+  let best = { x: g.x + Math.sin(g.yaw) * 6, z: g.z + Math.cos(g.yaw) * 6 };
+  let bestScore = Infinity;
+  for (let far = 6; far <= 16; far += 2) {
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const spot = { x: g.x + Math.cos(a) * far, z: g.z + Math.sin(a) * far };
+      if (isWater(spot.x, spot.z)) continue;
+      if (others.some((b) => flat(b, spot) < room + 2)) continue;
+      if (solid.some((s) => flat(s, spot) < room + s.r)) continue;
+      const tilt =
+        Math.abs(heightAt(spot.x + 2, spot.z) - heightAt(spot.x - 2, spot.z)) +
+        Math.abs(heightAt(spot.x, spot.z + 2) - heightAt(spot.x, spot.z - 2));
+      const score = far + tilt * 4;
+      if (score < bestScore) {
+        bestScore = score;
+        best = spot;
+      }
+    }
+  }
+  return best;
+}
+
+/** Brings an owned vehicle to this village, or to its island's mooring. Returns what happened. */
+export function bringVehicle(o: OpenWorld, sim: Sim, id: ModelId) {
+  const garage = garageAt(o);
+  const { kind, name } = MODELS[id];
+  if (garage < 0 || !o.owned.includes(id)) return "";
+  if (kind === "plane") {
+    const spot = parkingSpot(o, sim, garage, 3.5);
+    parkPlane(sim, spot.x, spot.z, o.garages[garage].yaw + Math.PI);
+    fitPlane(o, sim);
+    return `${name} parked near the garage.`;
+  }
+  if (kind === "boat") {
+    const islands = [...new Set(o.places.map((p) => p.island))];
+    const mooring = o.moorings[islands.indexOf(o.places[garage].island)];
+    const rest = o.boats.filter((b) => b.model !== id);
+    o.boats = [...rest, boatAt(berthBeside(mooring), id)];
+    return `${name} waiting at the shore with the other boat.`;
+  }
+  if (o.ride === "jeep" && o.jeeps[o.driving].model === id) return "";
+  const driven = o.jeeps[o.driving];
+  const spot = parkingSpot(o, sim, garage, 2);
+  o.jeeps = [...o.jeeps.filter((j) => j.model !== id), carAt(spot.x, spot.z, id)];
+  if (o.ride === "jeep") o.driving = o.jeeps.indexOf(driven);
+  return `${name} parked near the garage.`;
+}
+
+export function buyVehicle(o: OpenWorld, sim: Sim, id: ModelId) {
+  const { price } = MODELS[id];
+  if (garageAt(o) < 0 || !isForSale(id) || o.owned.includes(id) || o.cash < price) return "";
+  o.cash -= price;
+  o.owned = [...o.owned, id];
+  return bringVehicle(o, sim, id);
 }
 
 function endJob(o: OpenWorld, paid: boolean) {
@@ -605,9 +717,10 @@ export function stepOpenWorld(o: OpenWorld, sim: Sim, input: Input, dt: number) 
   else remember(o.walker);
   o.jeeps.forEach((jeep, i) => {
     if (o.ride === "jeep" && i === o.driving) {
-      stepCar(jeep, input.forward, input.left, input.action, JEEP_MAX, o.obstacles, dt);
+      const { max, power } = MODELS[jeep.model];
+      stepCar(jeep, input.forward, input.left, input.action, max, o.obstacles, dt, power);
     } else if (jeep.speed !== 0 || jeep.vy !== 0) {
-      stepCar(jeep, 0, 0, true, JEEP_MAX, o.obstacles, dt);
+      stepCar(jeep, 0, 0, true, MODELS[jeep.model].max, o.obstacles, dt);
     } else remember(jeep);
   });
   o.boats.forEach((boat, i) => {

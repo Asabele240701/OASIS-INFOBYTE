@@ -18,7 +18,8 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { paint, tintedMaterial } from "./geometry";
-import { currentTarget, type Body, type OpenWorld } from "./openWorld";
+import type { ModelId } from "./catalog";
+import { currentTarget, type Body, type OpenWorld, type Vehicle } from "./openWorld";
 import { applyPose } from "./pose";
 import type { House } from "./places";
 
@@ -59,6 +60,78 @@ function jeepGeometry(body: string, trim: string) {
     }
   }
   return mergeGeometries(parts);
+}
+
+function wheels(x: number, front: number, back: number, r: number, width: number) {
+  return [-x, x].flatMap((side) =>
+    [front, back].map((z) =>
+      paint(
+        new CylinderGeometry(r, r, width, 9).rotateZ(Math.PI / 2).translate(side, r, z),
+        "#1d1c1b",
+      ),
+    ),
+  );
+}
+
+function buggyGeometry() {
+  const parts = [
+    ...wheels(1, 1.25, -1.15, 0.52, 0.42),
+    box(1.1, 0.3, 2.9, 0, 0.7, 0, "#e0a92e"),
+    box(0.8, 0.3, 0.8, 0, 0.92, 1.1, "#e0a92e"),
+    box(0.9, 0.55, 0.7, 0, 1.05, -1.2, "#3a3835"),
+    box(1.0, 0.4, 0.45, 0, 1.0, -0.35, "#2c2a28"),
+    box(1.2, 0.07, 1.1, 0, 1.9, -0.35, "#3a3835"),
+  ];
+  for (const x of [-0.55, 0.55]) {
+    for (const z of [0.2, -0.88]) parts.push(box(0.08, 1.1, 0.08, x, 1.35, z, "#3a3835"));
+    parts.push(box(0.2, 0.2, 0.08, x * 0.55, 1, 1.54, "#fff1c4"));
+  }
+  return mergeGeometries(parts);
+}
+
+function roadsterGeometry() {
+  const parts = [
+    ...wheels(0.86, 1.2, -1.15, 0.36, 0.3),
+    box(1.75, 0.38, 3.8, 0, 0.52, 0, "#2f7f86"),
+    box(1.5, 0.16, 1.5, 0, 0.78, 1.05, "#2f7f86"),
+    box(1.45, 0.42, 0.06, 0, 0.98, 0.35, "#23343c"),
+    box(1.4, 0.34, 0.4, 0, 0.84, -0.55, "#e8e2d4"),
+    box(1.5, 0.2, 0.9, 0, 0.8, -1.35, "#2f7f86"),
+    box(0.3, 0.02, 3.82, 0, 0.9, 0, "#e8e2d4"),
+    box(1.6, 0.06, 0.3, 0, 1.05, -1.75, "#e8e2d4"),
+  ];
+  for (const x of [-0.6, 0.6]) {
+    parts.push(box(0.32, 0.14, 0.06, x, 0.6, 1.92, "#fff1c4"));
+    parts.push(box(0.32, 0.12, 0.06, x, 0.6, -1.92, "#d8402c"));
+  }
+  return mergeGeometries(parts);
+}
+
+function speedboatGeometry() {
+  const bow = new ConeGeometry(0.85, 2.6, 4).rotateY(Math.PI / 4).rotateX(Math.PI / 2);
+  return mergeGeometries([
+    box(1.75, 0.6, 3.8, 0, 0.12, -0.6, "#c8352b"),
+    paint(bow.scale(1.45, 0.5, 1).translate(0, 0.12, 2.6), "#c8352b"),
+    box(1.6, 0.08, 3.6, 0, 0.45, -0.6, "#f2efe6"),
+    box(1.3, 0.4, 0.06, 0, 0.72, 0.7, "#23343c"),
+    box(1.2, 0.35, 0.5, 0, 0.62, -0.5, "#2c2a28"),
+    box(0.4, 0.8, 0.5, -0.45, 0.45, -2.6, "#2c3531"),
+    box(0.4, 0.8, 0.5, 0.45, 0.45, -2.6, "#2c3531"),
+  ]);
+}
+
+/** Garage with an open front and a lit sign, facing +Z. */
+function garageGeometry() {
+  return mergeGeometries([
+    box(6.2, 5, 5, 0, -2.4, 0, "#5a544c"),
+    box(6, 0.3, 4.8, 0, 3.2, 0, "#2f4f57"),
+    box(0.3, 3, 4.6, -2.8, 1.6, 0, "#c9c2b2"),
+    box(0.3, 3, 4.6, 2.8, 1.6, 0, "#c9c2b2"),
+    box(5.8, 3, 0.3, 0, 1.6, -2.2, "#c9c2b2"),
+    box(6, 0.8, 0.2, 0, 3.4, 2.4, "#3f9a6b"),
+    box(1.4, 0.7, 0.8, -1.8, 0.5, -1.4, "#8a4a33"),
+    box(0.9, 0.9, 0.9, 1.8, 0.6, -1.4, "#6d6a60"),
+  ]);
 }
 
 function boatGeometry() {
@@ -127,11 +200,29 @@ export function createOpenScene(scene: Scene, houses: House[], o: OpenWorld) {
   homes.computeBoundingSphere();
   add(homes);
 
-  const jeepGeo = jeepGeometry("#b5522f", "#e2ded3");
+  const garageGeo = garageGeometry();
+  for (const g of o.garages) {
+    const garage = add(new Mesh(garageGeo, mat));
+    garage.position.set(g.x, g.y, g.z);
+    garage.rotation.y = g.yaw;
+  }
+
   const patrolGeo = jeepGeometry("#e8e8e4", "#26406e");
-  const boatGeo = boatGeometry();
-  const jeeps = o.jeeps.map(() => add(new Mesh(jeepGeo, mat)));
-  const boats = o.boats.map(() => add(new Mesh(boatGeo, mat)));
+  const shapes: Partial<Record<ModelId, BufferGeometry>> = {
+    jeep: jeepGeometry("#b5522f", "#e2ded3"),
+    buggy: buggyGeometry(),
+    roadster: roadsterGeometry(),
+    boat: boatGeometry(),
+    speedboat: speedboatGeometry(),
+  };
+  const fleet: Mesh[] = [];
+  /** Meshes are reused by position in the list, so buying or moving vehicles needs no setup. */
+  const drawVehicle = (i: number, b: Vehicle, a: number) => {
+    const mesh = (fleet[i] ??= add(new Mesh(shapes[b.model], mat)));
+    if (mesh.geometry !== shapes[b.model]) mesh.geometry = shapes[b.model]!;
+    place(mesh, b, a);
+    return mesh;
+  };
   const beaconMat = new MeshBasicMaterial({ color: "#3f7dff" });
   const beaconGeo = new BoxGeometry(0.9, 0.16, 0.24).translate(0, 1.88, -0.2);
   const patrols = Array.from({ length: MAX_PATROLS }, () => {
@@ -168,15 +259,12 @@ export function createOpenScene(scene: Scene, houses: House[], o: OpenWorld) {
 
   let stride = 0;
   return {
-    walker: walker.group,
-    jeeps,
-    boats,
     /** `a` blends between the last two sim steps; `dt` is the drawing step. */
     update(a: number, dt: number, time: number, playing: boolean) {
-      o.jeeps.forEach((b, i) => place(jeeps[i], b, a));
+      o.jeeps.forEach((b, i) => drawVehicle(i, b, a));
       o.boats.forEach((b, i) => {
-        place(boats[i], b, a);
-        boats[i].position.y += Math.sin(time * 1.3 + i * 2) * 0.1;
+        const mesh = drawVehicle(o.jeeps.length + i, b, a);
+        mesh.position.y += Math.sin(time * 1.3 + i * 2) * 0.1;
       });
       patrols.forEach((group, i) => {
         const b = o.patrols[i];

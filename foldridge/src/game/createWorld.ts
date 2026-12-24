@@ -61,6 +61,8 @@ export type World = {
   waterMat: MeshStandardMaterial;
   water: Mesh;
   craft: Group;
+  /** Body and trim paint of the plane. */
+  livery: { body: MeshStandardMaterial; trim: MeshStandardMaterial };
   prop: Mesh;
   sun: DirectionalLight;
   hemi: HemisphereLight;
@@ -350,7 +352,7 @@ function buildCraft() {
     }
   });
   craft.scale.setScalar(1.35);
-  return { craft, prop, materials: [bone, ink, clay, glass] };
+  return { craft, prop, livery: { body: bone, trim: clay }, materials: [bone, ink, clay, glass] };
 }
 
 function buildSky() {
@@ -516,7 +518,7 @@ export function createWorld(
     for (const r of rocks) if (r.s > 0.7) obstacles.push({ x: r.x, z: r.z, r: 0.6 * r.s });
   }
 
-  const { craft, prop, materials: craftMats } = buildCraft();
+  const { craft, prop, livery, materials: craftMats } = buildCraft();
   scene.add(craft);
 
   const cloudMat = new MeshLambertMaterial({ color: "#eef3f4", flatShading: true });
@@ -594,6 +596,7 @@ export function createWorld(
     waterMat,
     water,
     craft,
+    livery,
     prop,
     sun,
     hemi,

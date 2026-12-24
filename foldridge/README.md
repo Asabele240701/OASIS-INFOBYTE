@@ -23,6 +23,7 @@ Pick **PC** or **Smartphone** on the start screen.
 | Walk, drive, sail                         | W A S D | Left stick                 |
 | Get in or out                             | E       | Button that appears        |
 | Take a job (in the amber light)           | T       | Button that appears        |
+| Open a garage                             | B       | Button that appears        |
 | Run / sink in the plane                   | Shift   | Run / Sink button          |
 | Jump / handbrake / rise                   | Space   | Jump / Brake / Rise button |
 | Back to Saltmarsh (drops the current job) | R       | Pause menu                 |
@@ -38,6 +39,19 @@ Follow the amber dot on the map and the amber light in the world. Cash and progr
 - **Parcel run**: reach the next village before the timer ends.
 - **Unmarked cargo**: pays more, but the patrol chases you. Get 55 m away or take off to lose them; being caught costs a fine and the cargo.
 - **Survey flight**: fly through four sky markers in two minutes.
+
+## Vehicles
+
+Every village has a garage (green dot on the map). Buy with job cash; anything you own can be brought to any village for free, and is kept between visits.
+
+| Vehicle          | Price  | Top speed | Replaces or joins                |
+| ---------------- | ------ | --------- | -------------------------------- |
+| Dune buggy       | $600   | 29 m/s    | Joins the jeep (22 m/s)          |
+| Speedboat        | $1,200 | 38 m/s    | Joins the fishing boat (25 m/s)  |
+| Roadster         | $2,000 | 37 m/s    | Joins the jeep                   |
+| Swift floatplane | $3,500 | 64 m/s    | Replaces the floatplane (46 m/s) |
+
+Prices and engines are set in `src/game/catalog.ts`.
 
 ## Graphics and performance
 

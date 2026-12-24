@@ -78,6 +78,7 @@ export function MiniMap({ world, sim }: { world: RefObject<OpenWorld | null>; si
         g.strokeStyle = "rgba(0, 0, 0, 0.7)";
         g.stroke();
       };
+      for (const s of o.garages) dot(s.x, s.z, "#5fd39a", 3.5);
       for (const b of o.boats) dot(b.x, b.z, "#7fd1e0", 3);
       for (const j of o.jeeps) dot(j.x, j.z, "#e07a50", 3);
       if (o.ride !== "plane") dot(sim.x, sim.z, "#f4f1ea", 4);

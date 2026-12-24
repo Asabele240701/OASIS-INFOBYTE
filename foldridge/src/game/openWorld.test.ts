@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  bringVehicle,
+  buyVehicle,
   createOpenWorld,
   currentTarget,
+  garageAt,
   goHome,
   makeBody,
   promptFor,
   stepOpenWorld,
   type Input,
 } from "./openWorld.ts";
+import { FOR_SALE, MODELS, topSpeed, type ModelId } from "./catalog.ts";
 import { findMoorings, findPlaces, housesFor } from "./places.ts";
 import { createSim } from "./sim.ts";
 import { ISLANDS, WATER, drawnHeightAt as heightAt } from "./terrain.ts";
@@ -69,7 +73,7 @@ test("nothing drives or walks into the sea", () => {
     go({ forward: 1, run: true }, 60);
     assert.ok(heightAt(o.walker.x, o.walker.z) > WATER - 0.5);
     o.ride = "jeep";
-    o.jeeps[0] = makeBody(places[0].x, places[0].z, o.camYaw);
+    o.jeeps[0] = { ...makeBody(places[0].x, places[0].z, o.camYaw), model: "jeep" };
     go({ forward: 1 }, 30);
     assert.ok(heightAt(o.jeeps[0].x, o.jeeps[0].z) > WATER - 0.5);
   }
@@ -170,4 +174,84 @@ test("flying away loses the patrol", () => {
   assert.equal(o.heat, 0);
   assert.equal(o.patrols.length, 0);
   assert.equal(o.leg, 0, "still carrying the cargo");
+});
+
+/** Stand in front of a village's garage. */
+function visit(o: ReturnType<typeof setup>["o"], i: number) {
+  const g = o.garages[i];
+  o.ride = "foot";
+  o.walker = makeBody(g.x + Math.sin(g.yaw) * 5, g.z + Math.cos(g.yaw) * 5, 0);
+}
+
+test("buying takes the price once, and only with enough cash at a garage", () => {
+  const { sim, o } = setup();
+  o.cash = 599;
+  assert.equal(buyVehicle(o, sim, "buggy"), "", "not at a garage");
+  visit(o, 0);
+  assert.equal(buyVehicle(o, sim, "buggy"), "", "too expensive");
+  o.cash = 1300;
+  assert.notEqual(buyVehicle(o, sim, "buggy"), "");
+  assert.equal(buyVehicle(o, sim, "buggy"), "", "already owned");
+  assert.equal(o.cash, 700);
+  assert.equal(o.jeeps.length, 5);
+  o.heat = 1;
+  assert.equal(garageAt(o), -1, "shut during a chase");
+});
+
+test("owned vehicles can be brought to every village and used there", () => {
+  const { sim, o, go } = setup();
+  o.cash = 1e5;
+  visit(o, 0);
+  for (const id of FOR_SALE) assert.notEqual(buyVehicle(o, sim, id), "", id);
+  for (let i = 0; i < places.length; i++) {
+    for (const id of FOR_SALE) {
+      visit(o, i);
+      assert.notEqual(bringVehicle(o, sim, id), "");
+      const { kind } = MODELS[id];
+      const list = kind === "jeep" ? o.jeeps : kind === "boat" ? o.boats : [sim];
+      const v = kind === "plane" ? sim : list.find((b) => (b as { model?: ModelId }).model === id)!;
+      const wet = heightAt(v.x, v.z) < WATER;
+      assert.equal(wet, kind === "boat", `${id} at ${places[i].name}`);
+      if (kind !== "boat") {
+        assert.ok(Math.hypot(v.x - o.garages[i].x, v.z - o.garages[i].z) < 20);
+        assert.ok(
+          o.garages.every((g) => Math.hypot(v.x - g.x, v.z - g.z) > 4),
+          "not inside",
+        );
+      } else {
+        o.ride = "boat";
+        o.driving = o.boats.findIndex((b) => b.model === id);
+        assert.equal(promptFor(o, sim), "Go ashore", places[i].name);
+        go({ use: true }, DT);
+        assert.equal(promptFor(o, sim), "Sail");
+      }
+    }
+    assert.equal(o.jeeps.length, 6);
+    assert.equal(o.boats.length, 5);
+  }
+});
+
+test("delivering a car keeps the player in the one being driven", () => {
+  const { sim, o } = setup();
+  o.cash = 1e5;
+  visit(o, 0);
+  buyVehicle(o, sim, "buggy");
+  buyVehicle(o, sim, "roadster");
+  o.ride = "jeep";
+  o.driving = o.jeeps.findIndex((j) => j.model === "roadster");
+  o.jeeps[o.driving].x = o.walker.x;
+  o.jeeps[o.driving].z = o.walker.z;
+  bringVehicle(o, sim, "buggy");
+  assert.equal(o.jeeps[o.driving].model, "roadster");
+  assert.equal(bringVehicle(o, sim, "roadster"), "", "in use");
+});
+
+test("bought vehicles are faster, survive going home, and load from a save", () => {
+  for (const id of FOR_SALE) assert.ok(topSpeed(id) > topSpeed(MODELS[id].kind) * 1.25, id);
+  const sim = createSim();
+  const o = createOpenWorld(places, moorings, [], { cash: 0, jobIndex: 0, owned: [...FOR_SALE] });
+  goHome(o, sim);
+  assert.equal(o.jeeps.length, 6);
+  assert.equal(o.boats.length, 5);
+  assert.equal(sim.maxSpeed, MODELS.swift.max);
 });

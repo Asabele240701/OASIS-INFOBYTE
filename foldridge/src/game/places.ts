@@ -80,6 +80,39 @@ export function housesFor(places: Place[]): House[] {
   );
 }
 
+export type Garage = { x: number; y: number; z: number; yaw: number };
+
+/** One garage per village, on the flattest ground clear of the houses, facing the middle. */
+export function garagesFor(places: Place[]): Garage[] {
+  const houses = housesFor(places);
+  return places.map((p) => {
+    let best: Garage = { x: p.x, y: p.y, z: p.z, yaw: 0 };
+    let bestStep = Infinity;
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      for (let far = 11; far <= 18; far += 1) {
+        const x = p.x + Math.cos(a) * far;
+        const z = p.z + Math.sin(a) * far;
+        if (houses.some((h) => Math.hypot(h.x - x, h.z - z) < 8.5)) continue;
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let dx = -3; dx <= 3; dx += 1.5) {
+          for (let dz = -3; dz <= 3; dz += 1.5) {
+            const h = heightAt(x + dx, z + dz);
+            lo = Math.min(lo, h);
+            hi = Math.max(hi, h);
+          }
+        }
+        if (lo < WATER + 0.6 || hi - lo >= bestStep) continue;
+        bestStep = hi - lo;
+        // Floor level with the highest ground under it, so no hillside pokes through.
+        best = { x, y: hi, z, yaw: Math.atan2(p.x - x, p.z - z) };
+      }
+    }
+    return best;
+  });
+}
+
 /** One mooring per island: afloat just off the beach nearest its first village. */
 export function findMoorings(places: Place[]): Spot[] {
   return ISLANDS.flatMap((island) => {

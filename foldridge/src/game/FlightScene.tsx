@@ -25,13 +25,19 @@ import {
   stepsFor,
   type Quality,
 } from "./quality";
+import { GaragePanel, type GarageView } from "./GaragePanel";
+import { isForSale, type ModelId } from "./catalog";
 import { MiniMap } from "./OpenHud";
 import { createOpenScene } from "./openScene";
 import {
+  bringVehicle,
+  buyVehicle,
   createOpenWorld,
   currentTarget,
+  garageAt,
   goHome,
   jobOffered,
+  planeModel,
   playerAt,
   promptFor,
   stepOpenWorld,
@@ -102,15 +108,19 @@ function loadProgress() {
   const whole = (v: unknown) => (typeof v === "number" && v >= 0 ? Math.floor(v) : 0);
   try {
     const raw = JSON.parse(localStorage.getItem(PROGRESS) ?? "{}") as Record<string, unknown>;
-    return { cash: whole(raw.cash), jobIndex: whole(raw.jobIndex) };
+    const owned = Array.isArray(raw.owned) ? [...new Set(raw.owned.filter(isForSale))] : [];
+    return { cash: whole(raw.cash), jobIndex: whole(raw.jobIndex), owned };
   } catch {
-    return { cash: 0, jobIndex: 0 };
+    return { cash: 0, jobIndex: 0, owned: [] };
   }
 }
 
 function saveProgress(o: OpenWorld) {
   try {
-    localStorage.setItem(PROGRESS, JSON.stringify({ cash: o.cash, jobIndex: o.jobIndex }));
+    localStorage.setItem(
+      PROGRESS,
+      JSON.stringify({ cash: o.cash, jobIndex: o.jobIndex, owned: o.owned }),
+    );
   } catch {
     /* private mode */
   }
@@ -199,6 +209,7 @@ function ControlsHelp({ mode }: { mode: ControlMode }) {
           ["Move or drive", "W A S D"],
           ["Get in or out", "E"],
           ["Take a job", "T"],
+          ["Buy vehicles", "B at a garage"],
           ["Run / sink", "Shift"],
           ["Jump / rise / handbrake", "Space"],
           ["Back to Saltmarsh", "R"],
@@ -429,6 +440,9 @@ export function FlightScene() {
   const [ride, setRide] = useState<Ride>("foot");
   const [prompt, setPrompt] = useState("");
   const [offer, setOffer] = useState("");
+  const [atGarage, setAtGarage] = useState(false);
+  const [garage, setGarage] = useState<GarageView | null>(null);
+  const garageOpen = useRef(false);
   const [controls, setControlsState] = useState<ControlMode>("pc");
   const touch = controls === "phone";
 
@@ -503,6 +517,26 @@ export function FlightScene() {
     setPaused(true);
     releaseTouchInputs();
     if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  function showGarage(note = "") {
+    const o = openRef.current;
+    if (!o) return;
+    const using = o.ride === "jeep" ? o.jeeps[o.driving].model : null;
+    setGarage({ cash: o.cash, owned: o.owned, using, note });
+  }
+
+  /** The game waits while the garage is open. */
+  function openGarage() {
+    const o = openRef.current;
+    if (!o || garageAt(o) < 0) return;
+    garageOpen.current = true;
+    showGarage();
+    pauseFlight();
+  }
+
+  function shop(action: typeof buyVehicle, id: ModelId) {
+    if (sim && openRef.current) showGarage(action(openRef.current, sim, id));
   }
 
   function resumeFlight() {
@@ -631,7 +665,9 @@ export function FlightScene() {
     let shownRide: Ride = open.ride;
     let shownPrompt = "";
     let shownOffer = "";
-    let savedKey = `${open.cash}|${open.jobIndex}`;
+    let shownGarage = false;
+    let shownPlane: ModelId = "plane";
+    let savedKey = `${open.cash}|${open.jobIndex}|${open.owned}`;
     let lastLook = 0;
     let usePad = false;
     let acceptPad = false;
@@ -720,6 +756,11 @@ export function FlightScene() {
 
       const playing = live.flying && !live.paused && !running;
       if (playing) {
+        // Any way of resuming also leaves the garage.
+        if (garageOpen.current) {
+          garageOpen.current = false;
+          setGarage(null);
+        }
         pollPad(live);
         const pressed = Boolean(navigator.getGamepads?.()[0]?.buttons[3]?.pressed);
         if (pressed && !usePad) useRequested.current = true;
@@ -880,7 +921,17 @@ export function FlightScene() {
         shownOffer = nextOffer;
         setOffer(nextOffer);
       }
-      const key = `${open.cash}|${open.jobIndex}`;
+      const nextGarage = playing && garageAt(open) >= 0;
+      if (nextGarage !== shownGarage) {
+        shownGarage = nextGarage;
+        setAtGarage(nextGarage);
+      }
+      if (planeModel(open) !== shownPlane) {
+        shownPlane = planeModel(open);
+        world.livery.body.color.set(shownPlane === "swift" ? "#e0a92e" : "#e2ded3");
+        world.livery.trim.color.set(shownPlane === "swift" ? "#26406e" : "#c46a4a");
+      }
+      const key = `${open.cash}|${open.jobIndex}|${open.owned}`;
       if (key !== savedKey) {
         savedKey = key;
         saveProgress(open);
@@ -946,6 +997,14 @@ export function FlightScene() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (garageOpen.current) {
+        if ((e.code === "KeyB" || e.code === "Escape") && !e.repeat) resumeFlight();
+        return;
+      }
+      if (e.code === "KeyB" && !e.repeat && live.flying && !live.paused) {
+        openGarage();
+        return;
+      }
       if (e.code === "KeyF" && !e.repeat) {
         const next = !settingsRef.current.wireframe;
         settingsRef.current = { ...settingsRef.current, wireframe: next };
@@ -1039,6 +1098,8 @@ export function FlightScene() {
       openRef.current = null;
       world.dispose();
     };
+    // Runs once: the functions it calls only read refs, so the first versions stay correct.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -1152,6 +1213,15 @@ export function FlightScene() {
               {touch ? "" : "T · "}Take job: {offer}
             </button>
           ) : null}
+          {atGarage ? (
+            <button
+              type="button"
+              className="press pointer-events-auto h-11 rounded-lg bg-accent px-4 text-sm font-medium text-accent-fg"
+              onClick={openGarage}
+            >
+              {touch ? "" : "B · "}Garage
+            </button>
+          ) : null}
           {prompt ? (
             <button
               type="button"
@@ -1261,7 +1331,16 @@ export function FlightScene() {
         </div>
       ) : null}
 
-      {flying && paused ? (
+      {flying && paused && garage ? (
+        <GaragePanel
+          view={garage}
+          onBuy={(id) => shop(buyVehicle, id)}
+          onBring={(id) => shop(bringVehicle, id)}
+          onClose={resumeFlight}
+        />
+      ) : null}
+
+      {flying && paused && !garage ? (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-end justify-center p-4 sm:items-center">
           <div className="overlay-card pointer-events-auto w-full max-w-sm rounded-3xl border border-line bg-surface p-4">
             <h2 className="font-display text-2xl font-medium tracking-tight text-fg">Paused</h2>
