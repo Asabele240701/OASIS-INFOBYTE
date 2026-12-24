@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Foldridge",
+      "hasCanvas": false,
+      "bodyTextLen": 280,
+      "bodyTextHash": "9609925483e284cd6a565309e0d956df2fda402ad378394949eddc6051ccac0e",
+      "bodyTextPrefix": "Wire Day LOW-POLY FLIGHT Foldridge A faceted island, colored by ",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Foldridge",
+      "hasCanvas": false,
+      "bodyTextLen": 280,
+      "bodyTextHash": "9609925483e284cd6a565309e0d956df2fda402ad378394949eddc6051ccac0e",
+      "bodyTextPrefix": "Wire Day LOW-POLY FLIGHT Foldridge A faceted island, colored by ",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}
