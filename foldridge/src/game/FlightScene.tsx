@@ -25,10 +25,27 @@ import {
   stepsFor,
   type Quality,
 } from "./quality";
-import { resetSim, stepSim, type Sim } from "./sim";
-import { WATER, heightAt } from "./terrain";
+import { MiniMap } from "./OpenHud";
+import { createOpenScene } from "./openScene";
+import {
+  createOpenWorld,
+  currentTarget,
+  goHome,
+  jobOffered,
+  playerAt,
+  promptFor,
+  stepOpenWorld,
+  type Input,
+  type OpenWorld,
+  type Ride,
+} from "./openWorld";
+import { findMoorings, findPlaces, housesFor } from "./places";
+import { held, stepSim, type Sim } from "./sim";
+import { WATER, heightAt, islandAt } from "./terrain";
 
 const STORE = "foldridge-v1";
+const PROGRESS = "foldridge-progress-v1";
+const LOOK = 0.0024;
 const MOVE_KEYS = new Set([
   "KeyW",
   "KeyA",
@@ -41,7 +58,6 @@ const MOVE_KEYS = new Set([
   "Space",
   "ShiftLeft",
   "ShiftRight",
-  "ControlLeft",
 ]);
 
 type ControlMode = "pc" | "phone";
@@ -80,6 +96,62 @@ function loadSettings(): Settings {
   } catch {
     return DEFAULT_SETTINGS;
   }
+}
+
+function loadProgress() {
+  const whole = (v: unknown) => (typeof v === "number" && v >= 0 ? Math.floor(v) : 0);
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROGRESS) ?? "{}") as Record<string, unknown>;
+    return { cash: whole(raw.cash), jobIndex: whole(raw.jobIndex) };
+  } catch {
+    return { cash: 0, jobIndex: 0 };
+  }
+}
+
+function saveProgress(o: OpenWorld) {
+  try {
+    localStorage.setItem(PROGRESS, JSON.stringify({ cash: o.cash, jobIndex: o.jobIndex }));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Keys, touch stick and gamepad merged into one input for the open-island rules. */
+function readInput(live: Sim, use: boolean, accept: boolean): Input {
+  let forward = live.thrustAxis + live.padThrust;
+  let left = live.steerAxis + live.padSteer;
+  if (held(live, "KeyW", "ArrowUp")) forward += 1;
+  if (held(live, "KeyS", "ArrowDown")) forward -= 1;
+  if (held(live, "KeyA", "ArrowLeft")) left += 1;
+  if (held(live, "KeyD", "ArrowRight")) left -= 1;
+  if (live.steerOverride !== null) left = live.steerOverride;
+  return {
+    forward: clamp(forward, -1, 1),
+    left: clamp(left, -1, 1),
+    action: live.climb || live.padClimb || held(live, "Space"),
+    run: live.descend || live.padDescend || held(live, "ShiftLeft", "ShiftRight"),
+    use,
+    accept,
+  };
+}
+
+const RIDE_HELP: Record<Ride, string> = {
+  foot: "WASD walk · Shift run · Space jump · E use",
+  jeep: "W gas · S brake · A D steer · Space handbrake · E get out",
+  boat: "W throttle · S slow · A D steer · E go ashore",
+  plane: "Mouse aim · W thrust · A D turn · Space rise · Shift sink · E get out when landed",
+};
+/** Touch button labels; an empty label hides the button. */
+const RIDE_BUTTONS: Record<Ride, [string, string]> = {
+  foot: ["Jump", "Run"],
+  jeep: ["Brake", ""],
+  boat: ["", ""],
+  plane: ["Rise", "Sink"],
+};
+
+function clock(seconds: number) {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
 function detectControls(): ControlMode {
@@ -124,16 +196,17 @@ function ControlsHelp({ mode }: { mode: ControlMode }) {
     mode === "pc"
       ? [
           ["Look", "Mouse"],
-          ["Thrust", "W / S"],
-          ["Turn", "A left, D right"],
-          ["Rise / sink", "Space and Shift"],
-          ["Wire / light", "F and L"],
-          ["Respawn", "R, from pause"],
+          ["Move or drive", "W A S D"],
+          ["Get in or out", "E"],
+          ["Take a job", "T"],
+          ["Run / sink", "Shift"],
+          ["Jump / rise / handbrake", "Space"],
+          ["Back to Saltmarsh", "R"],
         ]
       : [
           ["Look", "Drag the screen"],
-          ["Thrust / turn", "Left stick"],
-          ["Rise / sink", "Rise and Sink buttons"],
+          ["Move or drive", "Left stick"],
+          ["Get in or out", "Button that appears"],
           ["Pause", "Pause button"],
         ];
   return (
@@ -330,8 +403,17 @@ export function FlightScene() {
   const altRef = useRef<HTMLSpanElement>(null);
   const spdRef = useRef<HTMLSpanElement>(null);
   const altLabelRef = useRef<HTMLParagraphElement>(null);
-  const meterRef = useRef<HTMLSpanElement>(null);
   const fpsRef = useRef<HTMLSpanElement>(null);
+  const openRef = useRef<OpenWorld | null>(null);
+  const useRequested = useRef(false);
+  const acceptRequested = useRef(false);
+  const cashRef = useRef<HTMLSpanElement>(null);
+  const jobRef = useRef<HTMLParagraphElement>(null);
+  const targetRef = useRef<HTMLParagraphElement>(null);
+  const placeRef = useRef<HTMLParagraphElement>(null);
+  const heatRef = useRef<HTMLParagraphElement>(null);
+  const messageRef = useRef<HTMLParagraphElement>(null);
+  const altRowRef = useRef<HTMLDivElement>(null);
   const autoQualityRef = useRef<Quality>("medium");
   const benchRef = useRef<ReturnType<typeof createBenchmark> | null>(null);
 
@@ -344,6 +426,9 @@ export function FlightScene() {
   const [quality, setQualityState] = useState<Quality>("medium");
   const [gpu, setGpu] = useState("");
   const [bench, setBench] = useState<BenchView | null>(null);
+  const [ride, setRide] = useState<Ride>("foot");
+  const [prompt, setPrompt] = useState("");
+  const [offer, setOffer] = useState("");
   const [controls, setControlsState] = useState<ControlMode>("pc");
   const touch = controls === "phone";
 
@@ -433,7 +518,7 @@ export function FlightScene() {
 
   function respawn() {
     if (!sim) return;
-    resetSim(sim);
+    if (openRef.current) goHome(openRef.current, sim);
     sim.paused = false;
     sim.flying = true;
     setPaused(false);
@@ -453,10 +538,12 @@ export function FlightScene() {
     setWireframe(saved.wireframe);
     setNight(saved.night);
 
+    const places = findPlaces();
+    const houses = housesFor(places);
     let world: World;
     let startQuality: Quality;
     try {
-      world = createWorld(host, live, "medium");
+      world = createWorld(host, live, places, "medium");
       const name = graphicsName(world);
       // The main pointer decides: a laptop with a touchscreen is not a phone.
       const phone = window.matchMedia("(pointer: coarse)").matches;
@@ -466,10 +553,28 @@ export function FlightScene() {
       setQualityState(startQuality);
       setQuality(world, startQuality);
       applyMood(world, saved.night);
-      world.terrain.material = saved.wireframe ? world.wireMat : world.solidMat;
+      for (const mesh of world.terrain) {
+        mesh.material = saved.wireframe ? world.wireMat : world.solidMat;
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start the view.");
       return;
+    }
+
+    const solid = houses.map((h) => ({ x: h.x, z: h.z, r: 2.9 * h.s }));
+    const open = createOpenWorld(
+      places,
+      findMoorings(places),
+      [...world.obstacles, ...solid],
+      loadProgress(),
+    );
+    goHome(open, live);
+    openRef.current = open;
+    const openScene = createOpenScene(world.scene, houses, open);
+    if (window.__controlsTest) {
+      window.__controlsTest.open = open;
+      window.__controlsTest.getYaw = () => playerAt(open, live).yaw;
+      window.__controlsTest.getSpeed = () => playerAt(open, live).speed;
     }
 
     const canvas = world.renderer.domElement;
@@ -516,8 +621,22 @@ export function FlightScene() {
       pitch: live.pitch,
       roll: live.roll,
     };
-    const hud = { alt: "", spd: "", label: "", meter: "" };
-    let bootedCam = false;
+    const hud = new Map<HTMLElement, string>();
+    /** Only touches the DOM when a value changes; per-frame writes cost layout time. */
+    const show = (el: HTMLElement | null, text: string) => {
+      if (!el || hud.get(el) === text) return;
+      hud.set(el, text);
+      el.textContent = text;
+    };
+    let shownRide: Ride = open.ride;
+    let shownPrompt = "";
+    let shownOffer = "";
+    let savedKey = `${open.cash}|${open.jobIndex}`;
+    let lastLook = 0;
+    let usePad = false;
+    let acceptPad = false;
+    let lastShot = "";
+    const focus = new Vector3();
     let appliedNight = saved.night;
     let appliedWire = saved.wireframe;
     let appliedQuality = startQuality;
@@ -594,10 +713,39 @@ export function FlightScene() {
       }
       if (settingsRef.current.wireframe !== appliedWire) {
         appliedWire = settingsRef.current.wireframe;
-        world.terrain.material = appliedWire ? world.wireMat : world.solidMat;
+        for (const mesh of world.terrain) {
+          mesh.material = appliedWire ? world.wireMat : world.solidMat;
+        }
       }
 
-      if (live.flying && !live.paused) pollPad(live);
+      const playing = live.flying && !live.paused && !running;
+      if (playing) {
+        pollPad(live);
+        const pressed = Boolean(navigator.getGamepads?.()[0]?.buttons[3]?.pressed);
+        if (pressed && !usePad) useRequested.current = true;
+        usePad = pressed;
+        const accepted = Boolean(navigator.getGamepads?.()[0]?.buttons[2]?.pressed);
+        if (accepted && !acceptPad) acceptRequested.current = true;
+        acceptPad = accepted;
+        if (open.ride !== "plane") {
+          if (live.lookDx !== 0 || live.lookDy !== 0) lastLook = now;
+          open.camYaw -= live.lookDx * LOOK;
+          open.camPitch = clamp(open.camPitch - live.lookDy * LOOK, -1.1, 0.5);
+          live.lookDx = 0;
+          live.lookDy = 0;
+          // Behind the wheel the camera drifts back behind the vehicle once the mouse rests.
+          if (open.ride !== "foot" && now - lastLook > 900) {
+            const body = playerAt(open, live);
+            const off = Math.atan2(
+              Math.sin(body.yaw - open.camYaw),
+              Math.cos(body.yaw - open.camYaw),
+            );
+            const ease = 1 - Math.exp(-raw * (Math.abs(body.speed) > 1 ? 3 : 0));
+            open.camYaw += off * ease;
+            open.camPitch += (-0.24 - open.camPitch) * ease;
+          }
+        }
+      }
 
       acc += raw;
       let simSteps = 0;
@@ -608,7 +756,17 @@ export function FlightScene() {
         prev.yaw = live.yaw;
         prev.pitch = live.pitch;
         prev.roll = live.roll;
-        stepSim(live, step);
+        if (playing) {
+          stepOpenWorld(
+            open,
+            live,
+            readInput(live, useRequested.current, acceptRequested.current),
+            step,
+          );
+          useRequested.current = false;
+          acceptRequested.current = false;
+          if (open.ride === "plane") stepSim(live, step);
+        }
         acc -= step;
         simSteps++;
       }
@@ -616,7 +774,7 @@ export function FlightScene() {
 
       // Blend between the last two sim steps. A respawn teleports, so snap instead.
       const jumped = Math.abs(live.x - prev.x) + Math.abs(live.z - prev.z) > 20;
-      const a = jumped ? 1 : clamp(acc / step, 0, 1);
+      const a = jumped || !playing ? 1 : clamp(acc / step, 0, 1);
       let rx = prev.x + (live.x - prev.x) * a;
       let ry = prev.y + (live.y - prev.y) * a;
       let rz = prev.z + (live.z - prev.z) * a;
@@ -636,51 +794,97 @@ export function FlightScene() {
 
       const title = !live.flying && !running;
       if (!reduce) world.clouds.rotation.y += raw * 0.015;
-      world.prop.rotation.z += (title ? 1.4 : Math.max(live.speed, 0.2)) * raw * 0.9;
+      const inPlane = open.ride === "plane" || Boolean(running);
+      if (inPlane && !live.paused) world.prop.rotation.z += Math.max(live.speed, 14) * raw * 0.9;
 
       applyPose(world.craft, ryaw, rpitch, rroll);
-      const bob = !reduce && title ? Math.sin(now * 0.001) * 0.22 : 0;
-      world.craft.position.set(rx, ry + bob, rz);
+      world.craft.position.set(rx, ry, rz);
+      openScene.update(a, playing ? raw : 0, now / 1000, playing);
 
-      writeForward(ryaw, rpitch, forward);
-      const dist = title ? 22 : 8.8 + Math.min(3.2, live.speed * 0.05);
-      const lift = title ? 8.4 : 2.8;
-      desired.set(rx, ry + bob, rz);
-      desired.addScaledVector(forward, -dist);
-      desired.y += lift;
-      const floor = Math.max(heightAt(desired.x, desired.z), WATER) + 1.5;
+      const body = playerAt(open, live);
+      let follow = 5.2;
+      if (title) {
+        // Slow turn around the first village.
+        const p = places[0];
+        const angle = 2.4 + (reduce ? 0 : now * 0.00006);
+        focus.set(p.x, p.y, p.z);
+        desired.set(p.x + Math.sin(angle) * 40, p.y + 17, p.z + Math.cos(angle) * 40);
+        look.set(p.x, p.y + 1, p.z);
+      } else if (inPlane) {
+        writeForward(ryaw, rpitch, forward);
+        focus.set(rx, ry, rz);
+        desired.copy(focus).addScaledVector(forward, -(8.8 + Math.min(3.2, live.speed * 0.05)));
+        desired.y += 2.8;
+        look.set(rx, ry + 0.45, rz).addScaledVector(forward, 6);
+      } else {
+        const b = open.ride === "foot" ? open.walker : (body as typeof open.walker);
+        const foot = open.ride === "foot";
+        focus.set(b.px + (b.x - b.px) * a, b.py + (b.y - b.py) * a, b.pz + (b.z - b.pz) * a);
+        const dist = foot ? 5.4 : open.ride === "jeep" ? 9 : 12;
+        writeForward(open.camYaw, open.camPitch, forward);
+        look.set(focus.x, focus.y + (foot ? 1.7 : 2), focus.z);
+        desired.copy(look).addScaledVector(forward, -dist);
+        follow = foot ? 16 : 9;
+      }
+      const floor =
+        Math.max(heightAt(desired.x, desired.z), WATER) + (inPlane || title ? 1.5 : 0.6);
       if (desired.y < floor) desired.y = floor;
-      if (live.impact > 0) {
+      if (inPlane && live.impact > 0) {
         desired.x += Math.sin(now * 0.05) * live.impact * 0.16;
         desired.y += Math.cos(now * 0.07) * live.impact * 0.08;
       }
 
-      if (!bootedCam) {
+      const shot = title ? "title" : running ? "test" : "play";
+      // Cut between title, speed test and play, and after a teleport; otherwise glide.
+      if (shot !== lastShot || world.camera.position.distanceToSquared(desired) > 60 * 60) {
+        lastShot = shot;
         world.camera.position.copy(desired);
-        bootedCam = true;
       } else {
-        const k = 1 - Math.exp(-5.2 * Math.max(raw, 0.001));
+        const k = 1 - Math.exp(-follow * Math.max(raw, 0.001));
         world.camera.position.lerp(desired, k);
       }
-
-      look.set(rx, ry + (title ? -2.2 : 0.45), rz).addScaledVector(forward, title ? 18 : 6);
       world.camera.lookAt(look);
 
-      updateWorld(world, world.craft.position, reduce ? 0 : now / 1000);
-      wind.setSpeed(live.speed, live.flying && !live.paused);
+      updateWorld(world, focus, reduce ? 0 : now / 1000);
+      const speed = Math.abs(body.speed);
+      wind.setSpeed(speed, playing);
 
-      // Only touch the DOM when a value actually changes; per-frame writes cost layout time.
-      const alt = String(Math.round(live.agl));
-      const spd = String(Math.round(live.speed));
-      const label = live.grounded ? "Surface" : "Altitude";
-      const meter = `scaleX(${Math.min(1, live.speed / 46).toFixed(3)})`;
-      if (altRef.current && hud.alt !== alt) altRef.current.textContent = hud.alt = alt;
-      if (spdRef.current && hud.spd !== spd) spdRef.current.textContent = hud.spd = spd;
-      if (altLabelRef.current && hud.label !== label) {
-        altLabelRef.current.textContent = hud.label = label;
+      show(spdRef.current, String(Math.round(speed)));
+      show(altRef.current, String(Math.round(live.agl)));
+      show(altLabelRef.current, live.grounded ? "Surface" : "Altitude");
+      if (altRowRef.current) altRowRef.current.hidden = open.ride !== "plane";
+      const target = currentTarget(open);
+      const away = Math.round(Math.hypot(target.x - body.x, target.z - body.z));
+      const timer = open.leg >= 0 && open.job.limit > 0 ? ` · ${clock(open.timeLeft)}` : "";
+      show(cashRef.current, `$${open.cash.toLocaleString("en-US")}`);
+      show(jobRef.current, `${open.job.title} · $${open.job.pay}`);
+      show(
+        targetRef.current,
+        `${open.leg < 0 ? "Pick up at" : "Go to"} ${target.label} · ${away} m${timer}`,
+      );
+      show(placeRef.current, islandAt(body.x, body.z));
+      show(heatRef.current, open.heat > 0 ? `Patrol alert ${"★".repeat(open.heat)}` : "");
+      show(messageRef.current, open.messageFor > 0 ? open.message : "");
+      if (messageRef.current) messageRef.current.hidden = !playing || open.messageFor <= 0;
+      if (open.ride !== shownRide) {
+        shownRide = open.ride;
+        setRide(shownRide);
       }
-      if (meterRef.current && hud.meter !== meter)
-        meterRef.current.style.transform = hud.meter = meter;
+      const nextPrompt = playing ? promptFor(open, live) : "";
+      if (nextPrompt !== shownPrompt) {
+        shownPrompt = nextPrompt;
+        setPrompt(nextPrompt);
+      }
+      const nextOffer = playing && jobOffered(open, live) ? open.job.title : "";
+      if (nextOffer !== shownOffer) {
+        shownOffer = nextOffer;
+        setOffer(nextOffer);
+      }
+      const key = `${open.cash}|${open.jobIndex}`;
+      if (key !== savedKey) {
+        savedKey = key;
+        saveProgress(open);
+      }
 
       world.renderer.render(world.scene, world.camera);
     };
@@ -757,7 +961,15 @@ export function FlightScene() {
         return;
       }
       if (e.code === "KeyR" && !e.repeat && live.flying) {
-        resetSim(live);
+        goHome(open, live);
+        return;
+      }
+      if (e.code === "KeyT" && !e.repeat && live.flying && !live.paused) {
+        acceptRequested.current = true;
+        return;
+      }
+      if (e.code === "KeyE" && !e.repeat && live.flying && !live.paused) {
+        useRequested.current = true;
         return;
       }
       if (e.code === "Escape" && live.flying && !e.repeat && !document.pointerLockElement) {
@@ -824,6 +1036,7 @@ export function FlightScene() {
       document.removeEventListener("visibilitychange", onVis);
       wind.suspend();
       canvasRef.current = null;
+      openRef.current = null;
       world.dispose();
     };
   }, []);
@@ -834,25 +1047,40 @@ export function FlightScene() {
 
       <div className="hud-top pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-start justify-between gap-3">
         {flying ? (
-          <div className="pointer-events-none min-w-32 rounded-2xl border border-line bg-surface px-3 py-2">
-            <p ref={altLabelRef} className="text-xs font-medium text-muted">
-              Altitude
-            </p>
-            <p className="font-mono text-lg leading-snug font-medium tabular-nums text-fg">
-              <span ref={altRef}>0</span>
-              <span className="ml-1 text-sm font-sans font-normal text-muted">m</span>
-            </p>
-            <p className="mt-1 text-xs font-medium text-muted">Speed</p>
-            <p className="font-mono text-lg leading-snug font-medium tabular-nums text-fg">
-              <span ref={spdRef}>0</span>
-              <span className="ml-1 text-sm font-sans font-normal text-muted">m/s</span>
-            </p>
-            <div className="mt-2 h-1 overflow-hidden rounded-full bg-line">
-              <span ref={meterRef} className="meter-fill block h-full w-full bg-fg" />
+          <div className="pointer-events-none flex w-44 flex-col items-start gap-2 sm:w-56 [@media(max-height:480px)]:w-80 [@media(max-height:480px)]:flex-row">
+            <MiniMap world={openRef} sim={sim} />
+            <div className="w-full min-w-0 rounded-2xl border border-line bg-surface px-3 py-2">
+              <p className="flex items-baseline justify-between gap-2">
+                <span
+                  ref={cashRef}
+                  className="font-mono text-lg font-medium tabular-nums text-fg"
+                />
+                <span className="font-mono text-sm tabular-nums text-fg">
+                  <span ref={spdRef}>0</span>
+                  <span className="ml-1 font-sans text-xs text-muted">m/s</span>
+                </span>
+              </p>
+              <div ref={altRowRef} hidden>
+                <p className="flex items-baseline justify-between gap-2 text-xs text-muted">
+                  <span ref={altLabelRef}>Altitude</span>
+                  <span>
+                    <span ref={altRef} className="font-mono text-sm tabular-nums text-fg">
+                      0
+                    </span>{" "}
+                    m
+                  </span>
+                </p>
+              </div>
+              <p ref={jobRef} className="mt-1 text-sm font-medium text-fg" />
+              <p ref={targetRef} className="text-xs text-muted tabular-nums" />
+              <p ref={heatRef} className="text-sm font-medium text-fg" />
+              <p className="mt-1 flex justify-between gap-2 text-xs text-muted tabular-nums">
+                <span ref={placeRef} />
+                <span>
+                  <span ref={fpsRef}>60</span> fps
+                </span>
+              </p>
             </div>
-            <p className="mt-2 text-xs text-muted tabular-nums">
-              <span ref={fpsRef}>60</span> fps
-            </p>
           </div>
         ) : (
           <div />
@@ -905,10 +1133,43 @@ export function FlightScene() {
         </div>
       </div>
 
+      {flying && !paused ? (
+        <div className="hud-bottom pointer-events-none absolute inset-x-0 bottom-32 z-10 flex flex-col items-center gap-2 sm:bottom-12">
+          <p
+            ref={messageRef}
+            hidden
+            role="status"
+            className="max-w-md rounded-2xl bg-surface px-4 py-2 text-center text-sm text-fg"
+          />
+          {offer ? (
+            <button
+              type="button"
+              className="press pointer-events-auto h-11 rounded-lg bg-accent px-4 text-sm font-medium text-accent-fg"
+              onClick={() => {
+                acceptRequested.current = true;
+              }}
+            >
+              {touch ? "" : "T · "}Take job: {offer}
+            </button>
+          ) : null}
+          {prompt ? (
+            <button
+              type="button"
+              className="press pointer-events-auto h-11 rounded-lg bg-accent px-4 text-sm font-medium text-accent-fg"
+              onClick={() => {
+                useRequested.current = true;
+              }}
+            >
+              {touch ? prompt : `E · ${prompt}`}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {flying && !paused && !touch ? (
         <p className="hud-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 text-center text-xs text-fg">
           <span className="inline-block rounded-full bg-surface px-3 py-2 text-muted">
-            Mouse look · W thrust · A left D right · Space rise · F wire · L light
+            {RIDE_HELP[ride]}
           </span>
         </p>
       ) : null}
@@ -928,18 +1189,22 @@ export function FlightScene() {
             Drag to look
           </p>
           <div className="pointer-events-auto flex flex-col gap-2">
-            <HoldButton
-              label="Rise"
-              onHold={(down) => {
-                if (sim) sim.climb = down;
-              }}
-            />
-            <HoldButton
-              label="Sink"
-              onHold={(down) => {
-                if (sim) sim.descend = down;
-              }}
-            />
+            {RIDE_BUTTONS[ride][0] ? (
+              <HoldButton
+                label={RIDE_BUTTONS[ride][0]}
+                onHold={(down) => {
+                  if (sim) sim.climb = down;
+                }}
+              />
+            ) : null}
+            {RIDE_BUTTONS[ride][1] ? (
+              <HoldButton
+                label={RIDE_BUTTONS[ride][1]}
+                onHold={(down) => {
+                  if (sim) sim.descend = down;
+                }}
+              />
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -959,14 +1224,14 @@ export function FlightScene() {
         <div className="hud-bottom pointer-events-none absolute inset-0 z-20 flex items-end justify-center">
           <div className="overlay-card pointer-events-auto max-h-full w-full max-w-md overflow-auto rounded-3xl border border-line bg-surface p-4">
             <p className="text-xs font-medium tracking-widest text-muted uppercase">
-              Low-poly flight
+              Open-island adventure
             </p>
             <h1 className="mt-1 font-display text-3xl font-medium tracking-tight text-fg sm:text-4xl">
               Foldridge
             </h1>
             <p className="mt-2 text-sm leading-normal text-muted">
-              A faceted island, colored by height. Look where you want to go, then thrust. The
-              ground stops you.
+              Four islands to explore on foot, by jeep, boat or plane. Follow the amber light to
+              take paid jobs, and lose the patrol when the cargo is hot.
             </p>
             {error ? (
               <p className="mt-4 text-sm text-fg">{error}</p>
@@ -981,7 +1246,7 @@ export function FlightScene() {
                   className="press mt-5 h-11 w-full rounded-lg bg-accent text-sm font-medium text-accent-fg"
                   onClick={start}
                 >
-                  Start flight
+                  Play
                 </button>
                 <button
                   type="button"
@@ -1001,7 +1266,7 @@ export function FlightScene() {
           <div className="overlay-card pointer-events-auto w-full max-w-sm rounded-3xl border border-line bg-surface p-4">
             <h2 className="font-display text-2xl font-medium tracking-tight text-fg">Paused</h2>
             <p className="mt-1 text-sm text-muted">
-              {touch ? "Resume to keep flying." : "Esc releases the mouse. Resume to look again."}
+              {touch ? "Resume to keep playing." : "Esc releases the mouse. Resume to look again."}
             </p>
             <p className="mt-4 mb-2 text-xs font-medium text-muted">Controls</p>
             <ControlPicker value={controls} onChange={chooseControls} />
@@ -1018,7 +1283,7 @@ export function FlightScene() {
                 className="press h-11 w-full rounded-lg border border-line bg-bg text-sm font-medium text-fg"
                 onClick={respawn}
               >
-                Respawn
+                Back to Saltmarsh
               </button>
             </div>
           </div>

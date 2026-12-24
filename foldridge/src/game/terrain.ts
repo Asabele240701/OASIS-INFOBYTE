@@ -1,6 +1,24 @@
 export const WATER = 1.2;
-export const WORLD = 460;
-export const ISLAND = 198;
+
+export type Island = {
+  name: string;
+  x: number;
+  z: number;
+  /** Land never reaches further than this from the centre. */
+  radius: number;
+  /** Height scale; the tallest peaks reach roughly 80% of it. */
+  relief: number;
+  /** Shifts the noise so every island has its own shape. */
+  seed: number;
+};
+
+/** The sea between islands is open water; their radii never overlap. */
+export const ISLANDS: Island[] = [
+  { name: "Foldridge", x: 0, z: 0, radius: 198, relief: 33, seed: 0 },
+  { name: "Emberholt", x: -350, z: -330, radius: 185, relief: 62, seed: 41 },
+  { name: "Longmere", x: 410, z: -90, radius: 165, relief: 24, seed: 87 },
+  { name: "Skerry", x: 60, z: 400, radius: 135, relief: 30, seed: 133 },
+];
 
 export const HEIGHT_STOPS: { h: number; hex: string }[] = [
   { h: 0, hex: "#cbbfa6" },
@@ -59,16 +77,63 @@ function fbm(x: number, z: number) {
   return sum / norm;
 }
 
-export function heightAt(x: number, z: number) {
-  const ang = Math.atan2(z, x);
-  const warp =
-    0.84 + 0.16 * Math.sin(ang * 3 + 0.7) * (0.7 + 0.3 * Math.sin(ang * 5.2 + 1.4));
-  const radial = ISLAND * warp;
-  const coast = 1 - smoothstep(radial * 0.52, radial, Math.hypot(x, z));
-  const n = fbm(x * 0.0104 + 18.2, z * 0.0104 - 7.4);
-  const hills = fbm(x * 0.022 + 3.1, z * 0.022 + 9.6);
-  const ridgeN = fbm(x * 0.016 + hills * 2.4, z * 0.016 - 1.4);
+function islandHeight(island: Island, wx: number, wz: number) {
+  const x = wx - island.x;
+  const z = wz - island.z;
+  const from = Math.hypot(x, z);
+  if (from >= island.radius) return 0;
+  const ang = Math.atan2(z, x) + island.seed;
+  const warp = 0.84 + 0.16 * Math.sin(ang * 3 + 0.7) * (0.7 + 0.3 * Math.sin(ang * 5 + 1.4));
+  const radial = island.radius * warp;
+  const coast = 1 - smoothstep(radial * 0.52, radial, from);
+  const sx = x + island.seed * 37;
+  const sz = z - island.seed * 23;
+  const n = fbm(sx * 0.0104 + 18.2, sz * 0.0104 - 7.4);
+  const hills = fbm(sx * 0.022 + 3.1, sz * 0.022 + 9.6);
+  const ridgeN = fbm(sx * 0.016 + hills * 2.4, sz * 0.016 - 1.4);
   const ridge = 1 - Math.abs(ridgeN * 2 - 1);
   const shape = n * 0.56 + ridge * 0.3 + hills * 0.14;
-  return shape * 33 * coast * coast;
+  return shape * island.relief * coast * coast;
+}
+
+export function heightAt(x: number, z: number) {
+  let h = 0;
+  for (const island of ISLANDS) h = Math.max(h, islandHeight(island, x, z));
+  return h;
+}
+
+/** Size of one terrain grid square, in metres. */
+export const TERRAIN_CELL = 3;
+export const segmentsFor = (island: Island) => Math.ceil((island.radius * 2) / TERRAIN_CELL);
+
+/** Height of the drawn, faceted ground: the exact height sampled at grid corners. */
+export function drawnHeightAt(x: number, z: number) {
+  const island = ISLANDS.find((i) => Math.hypot(x - i.x, z - i.z) < i.radius);
+  if (!island) return heightAt(x, z);
+  const half = (segmentsFor(island) * TERRAIN_CELL) / 2;
+  const gx = (x - island.x + half) / TERRAIN_CELL;
+  const gz = (z - island.z + half) / TERRAIN_CELL;
+  const ix = Math.floor(gx);
+  const iz = Math.floor(gz);
+  const fx = gx - ix;
+  const fz = gz - iz;
+  const at = (i: number, j: number) =>
+    heightAt(island.x - half + i * TERRAIN_CELL, island.z - half + j * TERRAIN_CELL);
+  const right = at(ix + 1, iz);
+  const below = at(ix, iz + 1);
+  if (fx + fz <= 1) {
+    const corner = at(ix, iz);
+    return corner + (right - corner) * fx + (below - corner) * fz;
+  }
+  const corner = at(ix + 1, iz + 1);
+  return corner + (below - corner) * (1 - fx) + (right - corner) * (1 - fz);
+}
+
+/** Taller islands stretch the same bands of beach, grass, rock and snow up their slopes. */
+export function bandHeight(island: Island, h: number) {
+  return h < 5 ? h : 5 + (h - 5) * Math.min(1, 33 / island.relief);
+}
+
+export function islandAt(x: number, z: number) {
+  return ISLANDS.find((i) => Math.hypot(x - i.x, z - i.z) < i.radius)?.name ?? "Open sea";
 }

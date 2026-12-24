@@ -1,4 +1,4 @@
-import { heightAt, WATER } from "./terrain";
+import { heightAt, WATER } from "./terrain.ts";
 
 export const CLEARANCE = 1.55;
 
@@ -135,7 +135,7 @@ export function resetSim(sim: Sim) {
   sim.agl = 18;
 }
 
-function held(sim: Sim, ...codes: string[]) {
+export function held(sim: Sim, ...codes: string[]) {
   const keys = sim.keysOverride ?? sim.keys;
   for (const code of codes) {
     if (keys.has(code)) return true;
@@ -200,7 +200,7 @@ export function stepSim(sim: Sim, dt: number) {
   sim.vz += fz * thrust * THRUST * dt;
 
   if (sim.climb || sim.padClimb || held(sim, "Space")) sim.vy += LIFT * dt;
-  if (sim.descend || sim.padDescend || held(sim, "ShiftLeft", "ShiftRight", "ControlLeft")) {
+  if (sim.descend || sim.padDescend || held(sim, "ShiftLeft", "ShiftRight")) {
     sim.vy -= LIFT * dt;
   }
 
@@ -213,7 +213,9 @@ export function stepSim(sim: Sim, dt: number) {
     sim.vy += (1 - clamp(previewAlt / 2.6, 0, 1)) * 9 * dt;
   }
 
-  const drag = Math.exp(-DRAG * dt);
+  // Wheels roll to a stop on land once the throttle is closed, so a landing can be finished.
+  const rolling = sim.grounded && thrust === 0 && previewGround >= WATER;
+  const drag = Math.exp(-(rolling ? 2 : DRAG) * dt);
   sim.vx *= drag;
   sim.vy *= drag;
   sim.vz *= drag;

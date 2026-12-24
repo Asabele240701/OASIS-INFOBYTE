@@ -1,17 +1,18 @@
 # Foldridge — Game Design & Production Plan
 
-|                 |                                                                                               |
-| --------------- | --------------------------------------------------------------------------------------------- |
-| **Document**    | Game design document (GDD) + production plan                                                  |
-| **Version**     | 1.1 — 2026-12-24                                                                              |
-| **Status**      | In progress: step 1 of the build order (§4.1).                                                |
-| **Build today** | Free-flight sandbox: low-poly island, PC/phone controls, shadows, sky, water, 60 fps governor |
+|                 |                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Document**    | Game design document (GDD) + production plan                                                                  |
+| **Version**     | 1.2 — 2026-12-24                                                                                              |
+| **Status**      | In progress: open-island play added (§4.2); build order in §4.1.                                              |
+| **Build today** | Four islands, on foot / jeep / boat / plane, jobs, patrol, map, PC and phone controls, three graphics presets |
 
 ---
 
 ## 1. Vision
 
-**Foldridge is a low-poly flight game about the joy of carving through air close to the ground.**
+**Foldridge is a low-poly open-island game: walk, drive, sail and fly between islands, take jobs, and get away
+with the risky ones.** Flying stays the most joyful way to travel.
 Calm when you want to explore, razor-sharp when you race the clock. It should feel like a polished indie PC
 game that also runs well on a phone.
 
@@ -125,6 +126,22 @@ in §5–§8 still apply. The flight model and bigger world move forward because
 
 **Cut for the reference PC:** ambient occlusion, volumetric clouds, real-time reflections, large photo textures.
 Where §8 lists any of these they are optional High/Ultra extras, never required.
+
+### 4.2 Open-island play (v1.2)
+
+The style is modern open-world action: go anywhere, use any vehicle, choose your own jobs. The islands, people,
+names and jobs are Foldridge's own.
+
+**Built:** four islands with five villages; walking, jeeps, boats, floatplane; three job types; patrol with alert
+levels, escape and fines; map; saved cash and progress. This covers part of steps 4 and 5 above.
+
+**Next, in order**
+
+1. Something to spend cash on: faster vehicles, paint, a house to start from.
+2. People in the villages and light traffic, inside the memory and frame budgets (§9).
+3. A short story: a few named characters and 8–10 written missions.
+4. Engine, footstep and patrol sounds.
+5. Roads between villages, and a harbour on each island.
 
 ---
 

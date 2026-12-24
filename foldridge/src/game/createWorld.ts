@@ -35,13 +35,27 @@ import {
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { PRESETS, type Quality } from "./quality";
-import { HEIGHT_STOPS, WATER, WORLD, heightAt } from "./terrain";
+import { paint, tintedMaterial } from "./geometry";
+import type { Obstacle } from "./openWorld";
+import type { Place } from "./places";
+import {
+  HEIGHT_STOPS,
+  ISLANDS,
+  TERRAIN_CELL,
+  WATER,
+  bandHeight,
+  heightAt,
+  segmentsFor,
+  type Island,
+} from "./terrain";
 
 export type World = {
   renderer: WebGLRenderer;
   scene: Scene;
   camera: PerspectiveCamera;
-  terrain: Mesh;
+  terrain: Mesh[];
+  /** Trees and rocks to bump into. */
+  obstacles: Obstacle[];
   solidMat: MeshLambertMaterial;
   wireMat: MeshBasicMaterial;
   waterMat: MeshStandardMaterial;
@@ -66,8 +80,9 @@ export type World = {
   dispose: () => void;
 };
 
-const SEGMENTS = 150;
 const WATER_SIZE = 1600;
+/** Thin enough that the next island shows as a hazy outline from the beach. */
+const FOG_DAY = 0.0031;
 
 /** Sun / moon offsets from the craft. The visible disc sits along the same direction. */
 const SUN_DAY = new Vector3(96, 86, 28);
@@ -89,14 +104,31 @@ function mulberry32(seed: number) {
   };
 }
 
-function buildTerrain() {
-  const geo = new PlaneGeometry(WORLD, WORLD, SEGMENTS, SEGMENTS);
+/** Drops triangles too deep to show through the waves. */
+function aboveSeabed(geo: BufferGeometry) {
+  const pos = geo.attributes.position;
+  const kept: number[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    if (Math.max(pos.getY(i), pos.getY(i + 1), pos.getY(i + 2)) < WATER - 0.6) continue;
+    for (let k = i; k < i + 3; k++) kept.push(pos.getX(k), pos.getY(k), pos.getZ(k));
+  }
+  geo.dispose();
+  const out = new BufferGeometry();
+  out.setAttribute("position", new BufferAttribute(new Float32Array(kept), 3));
+  return out;
+}
+
+function buildTerrain(island: Island) {
+  const segments = segmentsFor(island);
+  const size = segments * TERRAIN_CELL;
+  const geo = new PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
+  geo.translate(island.x, 0, island.z);
   const src = geo.attributes.position;
   for (let i = 0; i < src.count; i++) {
     src.setY(i, heightAt(src.getX(i), src.getZ(i)));
   }
-  const non = geo.toNonIndexed();
+  const non = aboveSeabed(geo.toNonIndexed());
   geo.dispose();
   const pos = non.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -108,7 +140,7 @@ function buildTerrain() {
   for (let i = 0; i < pos.count; i += 3) {
     let h = 0;
     for (let k = 0; k < 3; k++) h += pos.getY(i + k);
-    h /= 3;
+    h = bandHeight(island, h / 3);
     if (h <= stops[0].h) color.copy(stops[0].color);
     else if (h >= stops[stops.length - 1].h) color.copy(stops[stops.length - 1].color);
     else {
@@ -149,26 +181,31 @@ function buildTerrain() {
 
 type Prop = { x: number; y: number; z: number; s: number; yaw: number };
 
-function scatterProps(spawnX: number, spawnZ: number) {
-  const rand = mulberry32(0x51ed);
+function scatterProps(island: Island, places: Place[]) {
+  const rand = mulberry32(0x51ed + island.seed);
   const pines: Prop[] = [];
   const broadleaf: Prop[] = [];
   const bushes: Prop[] = [];
   const rocks: Prop[] = [];
-  const LIMITS = { pines: 260, broadleaf: 200, bushes: 260, rocks: 130 };
-  for (let n = 0; n < 6000; n++) {
-    const x = (rand() * 2 - 1) * 190;
-    const z = (rand() * 2 - 1) * 190;
-    const h = heightAt(x, z);
-    if (h < WATER + 0.4) continue;
-    const dx = x - spawnX;
-    const dz = z - spawnZ;
-    if (dx * dx + dz * dz < 20 * 20) continue;
+  const share = (island.radius / 198) ** 2;
+  const LIMITS = {
+    pines: 260 * share,
+    broadleaf: 200 * share,
+    bushes: 260 * share,
+    rocks: 130 * share,
+  };
+  for (let n = 0; n < 6000 * share; n++) {
+    const x = island.x + (rand() * 2 - 1) * island.radius;
+    const z = island.z + (rand() * 2 - 1) * island.radius;
+    const y = heightAt(x, z);
+    if (y < WATER + 0.4) continue;
+    if (places.some((p) => Math.hypot(p.x - x, p.z - z) < 22)) continue;
+    const h = bandHeight(island, y);
     const slope =
       Math.abs(heightAt(x + 2, z) - heightAt(x - 2, z)) +
       Math.abs(heightAt(x, z + 2) - heightAt(x, z - 2));
     const pick = rand();
-    const item = { x, y: h, z, s: 0.75 + rand() * 1.15, yaw: rand() * Math.PI * 2 };
+    const item = { x, y, z, s: 0.75 + rand() * 1.15, yaw: rand() * Math.PI * 2 };
     if (h >= 11 && slope < 4 && rocks.length < LIMITS.rocks && pick < 0.45) {
       rocks.push({ ...item, s: 0.45 + rand() * 1.2 });
     } else if (slope > 2.4) {
@@ -210,25 +247,11 @@ function instanced(
   mesh.count = items.length;
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.frustumCulled = false;
+  // One mesh per island, so islands behind the camera are skipped.
+  mesh.computeBoundingSphere();
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
-}
-
-/** Vertex colors let one instanced mesh carry both trunk and foliage. */
-function paint(geo: BufferGeometry, hex: string) {
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  const c = new Color(hex);
-  const arr = new Float32Array(g.attributes.position.count * 3);
-  for (let i = 0; i < arr.length; i += 3) {
-    arr[i] = c.r;
-    arr[i + 1] = c.g;
-    arr[i + 2] = c.b;
-  }
-  g.setAttribute("color", new BufferAttribute(arr, 3));
-  g.deleteAttribute("uv");
-  return g;
 }
 
 function pineGeometry() {
@@ -247,20 +270,6 @@ function broadleafGeometry() {
     paint(crown, "#ffffff"),
     paint(side, "#dfe6d8"),
   ]);
-}
-
-/** Foliage parts are white in the vertex colors, so the instance color tints only them. */
-function tintedMaterial() {
-  const mat = new MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  mat.onBeforeCompile = (shader) => {
-    // Trunk vertices are brown (low green), foliage near-white: only foliage takes the tint.
-    shader.vertexShader = shader.vertexShader.replace(
-      "vColor.rgb *= instanceColor.rgb;",
-      "vColor.rgb *= mix(vec3(1.0), instanceColor.rgb, step(0.5, color.g));",
-    );
-  };
-  mat.customProgramCacheKey = () => "tinted-foliage";
-  return mat;
 }
 
 function buildCraft() {
@@ -311,6 +320,24 @@ function buildCraft() {
   canopy.scale.set(0.9, 1, 1.9);
   canopy.position.set(0, 0.12, 0.22);
   craft.add(canopy);
+
+  // Floats with small wheels: it can use beaches, fields and open water.
+  for (const side of [-1, 1]) {
+    const float = new Mesh(new BoxGeometry(0.26, 0.2, 2.1), bone);
+    float.position.set(side * 0.62, -0.95, 0.15);
+    const toe = new Mesh(new BoxGeometry(0.27, 0.21, 0.4), clay);
+    toe.position.set(side * 0.62, -0.945, 1.05);
+    craft.add(float, toe);
+    for (const z of [-0.35, 0.55]) {
+      const strut = new Mesh(new BoxGeometry(0.05, 0.95, 0.07), ink);
+      strut.position.set(side * 0.42, -0.45, z);
+      strut.rotation.z = side * 0.42;
+      const wheel = new Mesh(new CylinderGeometry(0.09, 0.09, 0.1, 7), ink);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(side * 0.62, -1.06, z);
+      craft.add(strut, wheel);
+    }
+  }
 
   const prop = new Mesh(new BoxGeometry(1.15, 0.07, 0.035), ink);
   prop.position.set(0, 0, 1.46);
@@ -410,6 +437,7 @@ function buildWater() {
 export function createWorld(
   host: HTMLElement,
   spawn: { x: number; z: number },
+  places: Place[],
   quality: Quality = "high",
 ): World {
   const renderer = new WebGLRenderer({
@@ -424,11 +452,11 @@ export function createWorld(
   renderer.shadowMap.type = PCFShadowMap;
   renderer.domElement.className = "h-full w-full touch-none";
   renderer.domElement.setAttribute("role", "img");
-  renderer.domElement.setAttribute("aria-label", "Low-poly island and glider");
+  renderer.domElement.setAttribute("aria-label", "Low-poly islands");
   host.appendChild(renderer.domElement);
 
   const scene = new Scene();
-  const fog = new FogExp2(SKY.day.horizon, 0.0055);
+  const fog = new FogExp2(SKY.day.horizon, FOG_DAY);
   scene.fog = fog;
   scene.background = new Color(SKY.day.horizon);
 
@@ -455,49 +483,38 @@ export function createWorld(
 
   const solidMat = new MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const wireMat = new MeshBasicMaterial({ vertexColors: true, wireframe: true });
-  const terrain = new Mesh(buildTerrain(), solidMat);
-  terrain.receiveShadow = true;
-  scene.add(terrain);
+  const terrain = ISLANDS.map((island) => {
+    const mesh = new Mesh(buildTerrain(island), solidMat);
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    return mesh;
+  });
 
   const { water, mat: waterMat } = buildWater();
   scene.add(water);
 
-  const { pines, broadleaf, bushes, rocks } = scatterProps(spawn.x, spawn.z);
-  const treeMat = tintedMaterial();
-  scene.add(
-    instanced(pineGeometry(), treeMat, pines, ["#2f5a38", "#3d6a40", "#254a32", "#355e3a"], 0, 11),
-  );
-  scene.add(
-    instanced(
-      broadleafGeometry(),
-      treeMat,
-      broadleaf,
-      ["#5d8a3c", "#6f9440", "#4f7a36", "#88a24a"],
-      0,
-      12,
-    ),
-  );
+  const obstacles: Obstacle[] = [];
+  const pineGeo = pineGeometry();
+  const broadleafGeo = broadleafGeometry();
   const bushGeo = new IcosahedronGeometry(0.7, 0).scale(1, 0.7, 1);
-  scene.add(
-    instanced(
-      bushGeo,
-      new MeshLambertMaterial({ flatShading: true }),
-      bushes,
-      ["#4a6e34", "#5b7d3a", "#3f6330", "#6d8a44"],
-      0.3,
-      13,
-    ),
-  );
-  scene.add(
-    instanced(
-      new DodecahedronGeometry(0.7, 0),
-      new MeshLambertMaterial({ flatShading: true }),
-      rocks,
-      ["#8d8274", "#6e655c", "#b3a898", "#7d766c"],
-      0.3,
-      14,
-    ),
-  );
+  const rockGeo = new DodecahedronGeometry(0.7, 0);
+  const treeMat = tintedMaterial();
+  const plainMat = new MeshLambertMaterial({ flatShading: true });
+  const PINE = ["#2f5a38", "#3d6a40", "#254a32", "#355e3a"];
+  const BROADLEAF = ["#5d8a3c", "#6f9440", "#4f7a36", "#88a24a"];
+  const BUSH = ["#4a6e34", "#5b7d3a", "#3f6330", "#6d8a44"];
+  const ROCK = ["#8d8274", "#6e655c", "#b3a898", "#7d766c"];
+  for (const island of ISLANDS) {
+    const { pines, broadleaf, bushes, rocks } = scatterProps(island, places);
+    scene.add(
+      instanced(pineGeo, treeMat, pines, PINE, 0, 11),
+      instanced(broadleafGeo, treeMat, broadleaf, BROADLEAF, 0, 12),
+      instanced(bushGeo, plainMat, bushes, BUSH, 0.3, 13),
+      instanced(rockGeo, plainMat, rocks, ROCK, 0.3, 14),
+    );
+    for (const t of [...pines, ...broadleaf]) obstacles.push({ x: t.x, z: t.z, r: 0.3 * t.s });
+    for (const r of rocks) if (r.s > 0.7) obstacles.push({ x: r.x, z: r.z, r: 0.6 * r.s });
+  }
 
   const { craft, prop, materials: craftMats } = buildCraft();
   scene.add(craft);
@@ -505,16 +522,16 @@ export function createWorld(
   const cloudMat = new MeshLambertMaterial({ color: "#eef3f4", flatShading: true });
   const clouds = new Group();
   const puff = new IcosahedronGeometry(1, 1);
-  const PUFFS = 96;
+  const PUFFS = 180;
   const cloudMesh = new InstancedMesh(puff, cloudMat, PUFFS);
   const cloudDummy = new Object3D();
   const cloudRand = mulberry32(0xc104);
   for (let i = 0; i < PUFFS; i++) {
     const cluster = Math.floor(i / 6);
     const clusterRand = mulberry32(0x900 + cluster);
-    const ang = (cluster / 16) * Math.PI * 2 + clusterRand();
-    const rad = 40 + clusterRand() * 150;
-    const baseY = 44 + clusterRand() * 16;
+    const ang = (cluster / 30) * Math.PI * 2 * 3 + clusterRand();
+    const rad = 40 + Math.sqrt(clusterRand()) * 520;
+    const baseY = 66 + clusterRand() * 22;
     const k = i % 6;
     cloudDummy.position.set(
       Math.cos(ang) * rad + (k - 2.5) * 2.6 + (cloudRand() - 0.5) * 3,
@@ -571,6 +588,7 @@ export function createWorld(
     scene,
     camera,
     terrain,
+    obstacles,
     solidMat,
     wireMat,
     waterMat,
@@ -622,7 +640,7 @@ export function setQuality(world: World, quality: Quality) {
   const preset = PRESETS[quality];
   world.quality = quality;
 
-  world.terrain.castShadow = preset.sceneryShadows;
+  for (const mesh of world.terrain) mesh.castShadow = preset.sceneryShadows;
   world.cloudMesh.castShadow = preset.sceneryShadows;
   const view = world.sun.shadow.camera;
   view.left = view.bottom = -preset.shadowRange;
@@ -721,15 +739,15 @@ export function applyMood(world: World, night: boolean) {
   world.fog.color.set(sky.horizon);
   (world.scene.background as Color).set(sky.horizon);
   if (night) {
-    world.fog.density = 0.008;
+    world.fog.density = 0.0045;
     world.sun.color.set("#c9d6f2");
     world.sun.intensity = 0.7;
     world.sun.shadow.intensity = 0.6;
-    world.hemi.color.set("#2a3850");
-    world.hemi.groundColor.set("#242824");
-    world.hemi.intensity = 0.55;
+    world.hemi.color.set("#44587c");
+    world.hemi.groundColor.set("#30362f");
+    world.hemi.intensity = 0.95;
     world.ambient.color.set("#c5ced8");
-    world.ambient.intensity = 0.18;
+    world.ambient.intensity = 0.3;
     world.skyMat.color.set("#eef2fb");
     world.waterMat.color.set("#0e2c34");
     world.cloudMat.color.set("#3a4356");
@@ -737,7 +755,7 @@ export function applyMood(world: World, night: boolean) {
     world.starsMat.opacity = 0.9;
     world.renderer.toneMappingExposure = 0.95;
   } else {
-    world.fog.density = 0.0055;
+    world.fog.density = FOG_DAY;
     world.sun.color.set("#ffe6c4");
     world.sun.intensity = 1.75;
     world.sun.shadow.intensity = 0.85;
