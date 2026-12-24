@@ -86,6 +86,10 @@ Prices and engines are set in `src/game/catalog.ts`.
 - `src/game/benchmark.ts` — built-in speed test
 - `src/game/perf.ts` — 60 fps limiter and automatic quality (tests in `perf.test.ts`)
 
+## Updates
+
+What changed in each update is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Roadmap
 
 See [docs/GAME_PLAN.md](docs/GAME_PLAN.md) for the full design and production plan.
