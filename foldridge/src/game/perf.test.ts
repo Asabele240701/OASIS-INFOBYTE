@@ -84,6 +84,21 @@ test("governor stops retrying a level that just failed", () => {
   assert.equal(gov.level, 1);
 });
 
+test("a GPU that is slow from the first frame still drops, once the display is known", () => {
+  const gov = createGovernor(0);
+  for (let i = 0; i < 12; i++) gov.observe(1000 / 60);
+  run(gov, 0, 30, 30, 8);
+  assert.ok(gov.level >= 1, `level ${gov.level}`);
+});
+
+test("changing preset restarts the levels but remembers the display", () => {
+  const gov = createGovernor(0);
+  const t = run(gov, 0, 60, 60, 2);
+  gov.configure(t, 0, 1);
+  run(gov, t, 30, 30, 20);
+  assert.equal(gov.level, 1);
+});
+
 test("a long gap such as a hidden tab is ignored", () => {
   const gov = createGovernor(0);
   let t = run(gov, 0, 60, 60, 3);

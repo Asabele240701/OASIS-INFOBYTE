@@ -3,8 +3,8 @@
 |                 |                                                                                               |
 | --------------- | --------------------------------------------------------------------------------------------- |
 | **Document**    | Game design document (GDD) + production plan                                                  |
-| **Version**     | 1.0 — 2026-12-08                                                                              |
-| **Status**      | Proposed. Milestone 0 and 1 ready to start.                                                   |
+| **Version**     | 1.1 — 2026-12-24                                                                              |
+| **Status**      | In progress: step 1 of the build order (§4.1).                                                |
 | **Build today** | Free-flight sandbox: low-poly island, PC/phone controls, shadows, sky, water, 60 fps governor |
 
 ---
@@ -19,12 +19,12 @@ game that also runs well on a phone.
 
 Every feature is checked against these. If it doesn't serve at least one, it is cut.
 
-| Pillar              | Meaning                                                                                     | Test                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| **Flow**            | Flying feels great second-to-second: responsive, readable speed, satisfying near-misses.    | Would someone fly around for 5 minutes with no goal?  |
-| **Mastery**         | Courses reward skill and repetition. Shaving 0.3 s off a run matters.                       | Do players hit "restart" voluntarily?                 |
-| **Place**           | The island has personality and landmarks you remember.                                      | Can a player give directions ("past the lighthouse")? |
-| **Runs everywhere** | 60 fps on a mid-range laptop and a 3-year-old phone. Never ship a feature that breaks this. | Governor stays at level ≤ 2 on reference devices.     |
+| Pillar              | Meaning                                                                                                             | Test                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Flow**            | Flying feels great second-to-second: responsive, readable speed, satisfying near-misses.                            | Would someone fly around for 5 minutes with no goal?  |
+| **Mastery**         | Courses reward skill and repetition. Shaving 0.3 s off a run matters.                                               | Do players hit "restart" voluntarily?                 |
+| **Place**           | The island has personality and landmarks you remember.                                                              | Can a player give directions ("past the lighthouse")? |
+| **Runs everywhere** | 60 fps on an 8 GB i5 PC with integrated graphics, and on a 3-year-old phone. Never ship a feature that breaks this. | Governor stays at level ≤ 2 on reference devices.     |
 
 ### 1.2 Target experience
 
@@ -97,6 +97,34 @@ What exists and matters for planning:
 
 **Gate rule:** a milestone ships only when its exit criteria pass on the reference devices (§9). Unfinished
 features move to the next milestone; they are not shipped half-done.
+
+---
+
+### 4.1 Build order (v1.1)
+
+Realism comes from physics, weather and consequences, not heavier graphics: physics is nearly free on the
+reference PC, film-style effects are not. This order **replaces the milestone order above**; the feature specs
+in §5–§8 still apply. The flight model and bigger world move forward because courses and missions depend on both.
+
+| Step  | Work                                                        | Notes                                                                           |
+| ----- | ----------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| **1** | Medium preset, automatic preset choice, built-in speed test | Results from the reference PC set the final Medium values.                      |
+| **2** | Foundation (§5), real flight model, difficulty levels       | Lift needs airspeed, stall, energy from diving, banked turns.                   |
+| **3** | Runway, landings, crashes and damage, engine sound          | Touchdown judged on sink rate and angle; solid trees and rocks.                 |
+| **4** | Bigger world: about 3 km of islands                         | Chunks with distant detail levels, inside the memory budget (§9).               |
+| **5** | Wind, ring courses with medals and ghosts, missions         | Crosswind, gusts, thermals, ridge turbulence. Cargo, rescue, precision landing. |
+| **6** | Fuel, engine heat, emergencies, cockpit view                | Engine-out glides; working gauges.                                              |
+
+**Difficulty levels**
+
+| Level      | Flight model      | Wind  | Damage       | Fuel | Aids                         |
+| ---------- | ----------------- | ----- | ------------ | ---- | ---------------------------- |
+| **Casual** | Today's steering  | Off   | Off          | Off  | All                          |
+| **Pilot**  | Real, with stalls | Light | Crashes only | Off  | Stall warning, landing guide |
+| **Ace**    | Real, with stalls | Full  | Full         | On   | None                         |
+
+**Cut for the reference PC:** ambient occlusion, volumetric clouds, real-time reflections, large photo textures.
+Where §8 lists any of these they are optional High/Ultra extras, never required.
 
 ---
 
@@ -387,11 +415,12 @@ retry, change settings, and it all holds 60 fps on reference devices.
 
 **Reference devices**
 
-| Tier     | Example class                                         | Target                                   |
-| -------- | ----------------------------------------------------- | ---------------------------------------- |
-| PC High  | Laptop with integrated GPU (Intel Iris Xe / Apple M1) | 60 fps at High, governor level ≤ 1       |
-| PC Ultra | Desktop with a mid-range discrete GPU                 | 60 fps at Ultra (post-processing on)     |
-| Phone    | ~3-year-old mid-range Android / iPhone 12             | 60 fps at Low/Medium, governor level ≤ 2 |
+| Tier                    | Example class                                                          | Target                                   |
+| ----------------------- | ---------------------------------------------------------------------- | ---------------------------------------- |
+| **PC Medium (primary)** | 8 GB RAM, Intel i5, integrated graphics, 1920 × 1080, Ubuntu 24.04 LTS | 60 fps at Medium, never below 45         |
+| PC High                 | Laptop with stronger integrated GPU (Intel Iris Xe / Apple M1)         | 60 fps at High, governor step ≤ 1        |
+| PC Ultra                | Desktop with a mid-range discrete GPU                                  | 60 fps at Ultra (post-processing on)     |
+| Phone                   | ~3-year-old mid-range Android / iPhone 12                              | 60 fps at Low/Medium, governor level ≤ 2 |
 
 **Per-frame budget (16.6 ms)**
 
@@ -404,9 +433,34 @@ retry, change settings, and it all holds 60 fps on reference devices.
 | Triangles                                             | ≤ 400k High, ≤ 150k Low       |
 | Per-frame allocations                                 | 0 in steady flight            |
 
+**Memory (hard ceiling 1 GB)** — browser tab plus graphics data, because integrated graphics share system RAM.
+
+| State                             | Budget     |
+| --------------------------------- | ---------- |
+| Normal play                       | 500–700 MB |
+| Peaks (streaming islands, storms) | ≤ 850 MB   |
+| Hard ceiling                      | 1 GB       |
+
+- Unload distant terrain chunks and reuse their buffers.
+- Estimate memory in the debug overlay (geometry + textures + shadow maps + audio), since browsers give no exact figure.
+- Above 850 MB estimated, shorten the terrain distance automatically.
+- Release check: a 30-minute flight, read in the browser's task manager, must not keep growing.
+
 **Load:** first playable < 3 s on broadband; JS ≤ 1.2 MB gzipped; audio/music lazy-loaded after the first frame.
 
-Every new visual feature must register with the governor (`PERF_LEVELS`) so it can be scaled back
+**Presets** live in `src/game/quality.ts`:
+
+|                                        | High           | Medium                         | Low     |
+| -------------------------------------- | -------------- | ------------------------------ | ------- |
+| Resolution cap (× CSS pixels, desktop) | 2              | 1 (native on a full HD screen) | 1       |
+| Shadows                                | 2048 map, 70 m | 1024 map, 45 m                 | Off     |
+| Shadows cast by                        | Everything     | Plane, trees, rocks            | —       |
+| Water grid                             | 160 × 160      | 80 × 80                        | 80 × 80 |
+
+The starting preset comes from the graphics chip name: dedicated GPUs and Apple chips get High, integrated and
+unknown ones Medium, phones and browsers without graphics acceleration Low.
+
+Every new visual feature must be placed in a preset and register with the governor (`stepsFor`, `PERF_LEVELS`) so it can be scaled back
 automatically. Numbers above must be measured on real devices at each milestone review; they cannot be
 verified in a headless test environment.
 
@@ -442,13 +496,14 @@ Pause menu: Resume · Restart · Settings · Quit to menu
 
 **Manual test matrix (milestone reviews)**
 
-| Platform | Browsers / inputs                                      |
-| -------- | ------------------------------------------------------ |
-| Windows  | Chrome, Edge, Firefox; mouse+keyboard; Xbox controller |
-| macOS    | Safari, Chrome; trackpad; PlayStation controller       |
-| iOS      | Safari (iPhone + iPad)                                 |
-| Android  | Chrome                                                 |
-| Displays | 60 Hz, 120 Hz, 144 Hz; 1080p and 4K                    |
+| Platform                       | Browsers / inputs                                                         |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| **Ubuntu 24.04 LTS (primary)** | Firefox and Chrome, 1920 × 1080; mouse+keyboard; Wayland and X11 sessions |
+| Windows                        | Chrome, Edge, Firefox; mouse+keyboard; Xbox controller                    |
+| macOS                          | Safari, Chrome; trackpad; PlayStation controller                          |
+| iOS                            | Safari (iPhone + iPad)                                                    |
+| Android                        | Chrome                                                                    |
+| Displays                       | 60 Hz, 120 Hz, 144 Hz; 1080p and 4K                                       |
 
 **Playtests:** 5 new players per milestone. Observe the first 10 minutes without helping. Track: time to
 first ring, restarts per course, medal distribution, where people get lost, any "unfair" crash.
@@ -460,17 +515,18 @@ No online telemetry: stats stay on the player's device.
 
 ## 12. Risk register
 
-| Risk                                     | Likelihood | Impact | Mitigation                                                                      |
-| ---------------------------------------- | ---------- | ------ | ------------------------------------------------------------------------------- |
-| Post-processing too heavy on phones      | High       | High   | Every pass tied to governor levels; phone default excludes them.                |
-| Island too small for varied courses      | High       | Medium | M1/M2 courses weave and use altitude; M3 archipelago with chunked terrain.      |
-| Synth audio sounds cheap                 | Medium     | Medium | Keep the synth engine interface; swap in CC0 samples behind it.                 |
-| Crashes feel unfair                      | Medium     | High   | Generous thresholds, validator clearance rules, Forgiving/Off modes, playtests. |
-| Refactor (M0) breaks existing behaviour  | Medium     | Medium | Do it before features; Playwright smoke test before/after.                      |
-| iOS audio / pointer-lock quirks          | Medium     | Medium | Gesture-unlocked audio; touch scheme never uses pointer lock.                   |
-| Scope creep                              | High       | High   | Pillars + milestone gates; cut, don't half-ship.                                |
-| Multiplayer needs servers                | Certain    | Medium | Deferred to M5; async ghost codes first need no server.                         |
-| Desktop build toolchain (Rust for Tauri) | Low        | Low    | Only needed in M4; web build stays primary.                                     |
+| Risk                                              | Likelihood | Impact | Mitigation                                                                      |
+| ------------------------------------------------- | ---------- | ------ | ------------------------------------------------------------------------------- |
+| Post-processing too heavy on phones               | High       | High   | Every pass tied to governor levels; phone default excludes them.                |
+| Island too small for varied courses               | High       | Medium | M1/M2 courses weave and use altitude; M3 archipelago with chunked terrain.      |
+| Synth audio sounds cheap                          | Medium     | Medium | Keep the synth engine interface; swap in CC0 samples behind it.                 |
+| Crashes feel unfair                               | Medium     | High   | Generous thresholds, validator clearance rules, Forgiving/Off modes, playtests. |
+| Refactor (M0) breaks existing behaviour           | Medium     | Medium | Do it before features; Playwright smoke test before/after.                      |
+| iOS audio / pointer-lock quirks                   | Medium     | Medium | Gesture-unlocked audio; touch scheme never uses pointer lock.                   |
+| Browser on Ubuntu draws without the graphics chip | Medium     | High   | Game detects it and tells the player how to turn acceleration on.               |
+| Scope creep                                       | High       | High   | Pillars + milestone gates; cut, don't half-ship.                                |
+| Multiplayer needs servers                         | Certain    | Medium | Deferred to M5; async ghost codes first need no server.                         |
+| Desktop build toolchain (Rust for Tauri)          | Low        | Low    | Only needed in M4; web build stays primary.                                     |
 
 ---
 
@@ -487,6 +543,5 @@ No online telemetry: stats stay on the player's device.
 
 ## 14. Immediate next steps
 
-1. Approve this plan (or adjust pillars, scope, or milestone order).
-2. Start **M0** tasks in order (§5.4).
-3. Then **M1** tasks in order (§6.6), with a playable build and screenshots after each step.
+1. Run **Test graphics speed** on the reference PC and record the results here; adjust Medium if it misses 60 fps.
+2. Start step 2 of the build order (§4.1): foundation tasks (§5.4), then the real flight model.

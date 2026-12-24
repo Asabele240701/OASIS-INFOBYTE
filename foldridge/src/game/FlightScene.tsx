@@ -1,20 +1,30 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Grid3x3, Monitor, Moon, Pause, Smartphone, Sparkles, Sun } from "lucide-react";
 import { Vector3 } from "three";
+import { BenchmarkPanel, SoftwareNotice, type BenchView } from "./BenchmarkPanel";
+import { createBenchmark, recommend } from "./benchmark";
 import { sim } from "./bootstrap";
 import {
   applyMood,
   createWorld,
+  graphicsName,
   pixelRatioFor,
   setQuality,
   setShadowMapSize,
-  setShadows,
   updateWorld,
-  type Quality,
   type World,
 } from "./createWorld";
 import { applyPose, writeForward } from "./pose";
-import { PERF_LEVELS, createFrameLimiter, createGovernor } from "./perf";
+import { createFrameLimiter, createGovernor } from "./perf";
+import {
+  QUALITY_LABEL,
+  detectQuality,
+  isQuality,
+  isSoftwareRenderer,
+  nextQuality,
+  stepsFor,
+  type Quality,
+} from "./quality";
 import { resetSim, stepSim, type Sim } from "./sim";
 import { WATER, heightAt } from "./terrain";
 
@@ -40,7 +50,7 @@ type Settings = {
   wireframe: boolean;
   night: boolean;
   controls: ControlMode | null;
-  /** null until the player picks; phones start on low, computers on high. */
+  /** null until the player picks; until then it is chosen from the graphics chip. */
   quality: Quality | null;
 };
 
@@ -65,7 +75,7 @@ function loadSettings(): Settings {
       wireframe: parsed.wireframe === true,
       night: parsed.night === true,
       controls: parsed.controls === "pc" || parsed.controls === "phone" ? parsed.controls : null,
-      quality: parsed.quality === "high" || parsed.quality === "low" ? parsed.quality : null,
+      quality: isQuality(parsed.quality) ? parsed.quality : null,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -322,6 +332,8 @@ export function FlightScene() {
   const altLabelRef = useRef<HTMLParagraphElement>(null);
   const meterRef = useRef<HTMLSpanElement>(null);
   const fpsRef = useRef<HTMLSpanElement>(null);
+  const autoQualityRef = useRef<Quality>("medium");
+  const benchRef = useRef<ReturnType<typeof createBenchmark> | null>(null);
 
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -329,7 +341,9 @@ export function FlightScene() {
   const [paused, setPaused] = useState(false);
   const [wireframe, setWireframe] = useState(false);
   const [night, setNight] = useState(false);
-  const [quality, setQualityState] = useState<Quality>("high");
+  const [quality, setQualityState] = useState<Quality>("medium");
+  const [gpu, setGpu] = useState("");
+  const [bench, setBench] = useState<BenchView | null>(null);
   const [controls, setControlsState] = useState<ControlMode>("pc");
   const touch = controls === "phone";
 
@@ -357,15 +371,24 @@ export function FlightScene() {
     persist(settingsRef.current);
   }
 
-  function toggleQuality() {
-    const next: Quality = qualityRef() === "high" ? "low" : "high";
+  function chooseQuality(next: Quality) {
     settingsRef.current = { ...settingsRef.current, quality: next };
     setQualityState(next);
     persist(settingsRef.current);
   }
 
   function qualityRef(): Quality {
-    return settingsRef.current.quality ?? (detectControls() === "phone" ? "low" : "high");
+    return settingsRef.current.quality ?? autoQualityRef.current;
+  }
+
+  function startBenchmark() {
+    benchRef.current = createBenchmark(performance.now());
+    setBench({ phase: "running", quality: benchRef.current.quality });
+  }
+
+  function closeBenchmark() {
+    benchRef.current = null;
+    setBench(null);
   }
 
   function toggleNight() {
@@ -429,12 +452,19 @@ export function FlightScene() {
     setControlsState(mode);
     setWireframe(saved.wireframe);
     setNight(saved.night);
-    const startQuality = qualityRef();
-    setQualityState(startQuality);
 
     let world: World;
+    let startQuality: Quality;
     try {
-      world = createWorld(host, live, startQuality);
+      world = createWorld(host, live, "medium");
+      const name = graphicsName(world);
+      // The main pointer decides: a laptop with a touchscreen is not a phone.
+      const phone = window.matchMedia("(pointer: coarse)").matches;
+      autoQualityRef.current = detectQuality(name, phone);
+      startQuality = qualityRef();
+      setGpu(name);
+      setQualityState(startQuality);
+      setQuality(world, startQuality);
       applyMood(world, saved.night);
       world.terrain.material = saved.wireframe ? world.wireMat : world.solidMat;
     } catch (err) {
@@ -450,18 +480,15 @@ export function FlightScene() {
 
     // Frame pacing: draw at most 60 fps, and step quality down (then back up) to hold it.
     const limiter = createFrameLimiter();
-    const governor = createGovernor(touchRef.current || host.clientWidth < 800 ? 1 : 0);
-    let perfLevel = governor.level;
-    const applyPerf = () => {
-      const lvl = PERF_LEVELS[perfLevel];
-      setShadowMapSize(world, lvl.shadowMapSize);
-      setShadows(world, world.quality === "high" && lvl.shadows);
-    };
+    let steps = stepsFor(startQuality);
+    let perfLevel = 0;
+    const governor = createGovernor(0, steps.length - 1);
+    const applyPerf = () => setShadowMapSize(world, steps[perfLevel].shadowMapSize);
 
     const resize = () => {
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
-      const scale = PERF_LEVELS[perfLevel].resolution;
+      const scale = steps[perfLevel].resolution;
       world.renderer.setPixelRatio(pixelRatioFor(world.quality, w, scale));
       world.renderer.setSize(w, h, false);
       world.camera.aspect = w / h;
@@ -477,6 +504,9 @@ export function FlightScene() {
     let last = performance.now();
     let lastCallback = last;
     let lastState = "";
+    // Nothing is drawn for the first few callbacks, so they show the display's true refresh
+    // rate. Measured while drawing, a slow GPU would look like a slow display.
+    let calibrating = 12;
     // Previous sim state, so drawing can blend between 60 Hz sim steps instead of jumping.
     const prev = {
       x: live.x,
@@ -491,6 +521,7 @@ export function FlightScene() {
     let appliedNight = saved.night;
     let appliedWire = saved.wireframe;
     let appliedQuality = startQuality;
+    let testing = false;
     const desired = new Vector3();
     const look = new Vector3();
     const forward = new Vector3();
@@ -500,6 +531,12 @@ export function FlightScene() {
       raf = requestAnimationFrame(frame);
       const rafDelta = now - lastCallback;
       lastCallback = now;
+      if (calibrating > 0) {
+        calibrating--;
+        governor.observe(rafDelta);
+        last = now;
+        return;
+      }
       const draw = limiter.shouldRender(now);
 
       const state = `${live.flying}|${live.paused}|${document.hidden}`;
@@ -507,7 +544,8 @@ export function FlightScene() {
         lastState = state;
         governor.reset(now);
       }
-      if (governor.sample(now, rafDelta, draw)) {
+      const test = benchRef.current;
+      if (!test && governor.sample(now, rafDelta, draw)) {
         perfLevel = governor.level;
         applyPerf();
         resize();
@@ -525,13 +563,34 @@ export function FlightScene() {
         appliedNight = settingsRef.current.night;
         applyMood(world, appliedNight);
       }
-      const wantQuality = qualityRef();
-      if (wantQuality !== appliedQuality) {
+      if (test) {
+        const was = test.quality;
+        test.frame(now);
+        if (test.done) {
+          benchRef.current = null;
+          setBench({
+            phase: "done",
+            results: test.results,
+            best: recommend(test.results, governor.target),
+            gpu: graphicsName(world),
+            size: `${canvas.clientWidth} × ${canvas.clientHeight}`,
+          });
+        } else if (test.quality !== was) {
+          setBench({ phase: "running", quality: test.quality });
+        }
+      }
+      const running = benchRef.current;
+      const wantQuality = running ? running.quality : qualityRef();
+      // The test always measures a preset at full strength, so it also resets the level.
+      if (wantQuality !== appliedQuality || Boolean(running) !== testing) {
+        testing = Boolean(running);
         appliedQuality = wantQuality;
+        steps = stepsFor(appliedQuality);
+        perfLevel = 0;
+        governor.configure(now, 0, steps.length - 1);
         setQuality(world, appliedQuality);
         applyPerf();
         resize();
-        governor.reset(now);
       }
       if (settingsRef.current.wireframe !== appliedWire) {
         appliedWire = settingsRef.current.wireframe;
@@ -541,8 +600,8 @@ export function FlightScene() {
       if (live.flying && !live.paused) pollPad(live);
 
       acc += raw;
-      let steps = 0;
-      while (acc >= step && steps < 5) {
+      let simSteps = 0;
+      while (acc >= step && simSteps < 5) {
         prev.x = live.x;
         prev.y = live.y;
         prev.z = live.z;
@@ -551,21 +610,31 @@ export function FlightScene() {
         prev.roll = live.roll;
         stepSim(live, step);
         acc -= step;
-        steps++;
+        simSteps++;
       }
       if (acc > step) acc = step;
 
       // Blend between the last two sim steps. A respawn teleports, so snap instead.
       const jumped = Math.abs(live.x - prev.x) + Math.abs(live.z - prev.z) > 20;
       const a = jumped ? 1 : clamp(acc / step, 0, 1);
-      const rx = prev.x + (live.x - prev.x) * a;
-      const ry = prev.y + (live.y - prev.y) * a;
-      const rz = prev.z + (live.z - prev.z) * a;
-      const ryaw = prev.yaw + (live.yaw - prev.yaw) * a;
-      const rpitch = prev.pitch + (live.pitch - prev.pitch) * a;
-      const rroll = prev.roll + (live.roll - prev.roll) * a;
+      let rx = prev.x + (live.x - prev.x) * a;
+      let ry = prev.y + (live.y - prev.y) * a;
+      let rz = prev.z + (live.z - prev.z) * a;
+      let ryaw = prev.yaw + (live.yaw - prev.yaw) * a;
+      let rpitch = prev.pitch + (live.pitch - prev.pitch) * a;
+      let rroll = prev.roll + (live.roll - prev.roll) * a;
+      if (running) {
+        // Speed test: the same lap over the island for every preset.
+        const angle = (running.lapTime(now) / 1000) * 0.4;
+        rx = Math.cos(angle) * 90;
+        ry = 34;
+        rz = Math.sin(angle) * 90;
+        ryaw = Math.PI - angle;
+        rpitch = -0.15;
+        rroll = -0.3;
+      }
 
-      const title = !live.flying;
+      const title = !live.flying && !running;
       if (!reduce) world.clouds.rotation.y += raw * 0.015;
       world.prop.rotation.z += (title ? 1.4 : Math.max(live.speed, 0.2)) * raw * 0.9;
 
@@ -715,6 +784,7 @@ export function FlightScene() {
 
     const onVis = () => {
       if (document.hidden) {
+        if (benchRef.current) closeBenchmark();
         clearKeys();
         wind.suspend();
       } else {
@@ -802,13 +872,11 @@ export function FlightScene() {
           <button
             type="button"
             className="press inline-flex h-11 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-sm font-medium text-fg data-[on=true]:border-transparent data-[on=true]:bg-accent data-[on=true]:text-accent-fg"
-            aria-pressed={quality === "high"}
-            aria-label={`Graphics quality: ${quality === "high" ? "high" : "low"}`}
-            data-on={quality === "high" ? "true" : "false"}
-            onClick={toggleQuality}
+            aria-label={`Graphics quality: ${QUALITY_LABEL[quality]}`}
+            onClick={() => chooseQuality(nextQuality(quality))}
           >
             <Sparkles className="size-4" aria-hidden="true" />
-            {quality === "high" ? "High" : "Low"}
+            {QUALITY_LABEL[quality]}
           </button>
           <button
             type="button"
@@ -876,7 +944,18 @@ export function FlightScene() {
         </div>
       ) : null}
 
-      {!flying ? (
+      {bench ? (
+        <BenchmarkPanel
+          view={bench}
+          onUse={(best) => {
+            chooseQuality(best);
+            closeBenchmark();
+          }}
+          onClose={closeBenchmark}
+        />
+      ) : null}
+
+      {!flying && !bench ? (
         <div className="hud-bottom pointer-events-none absolute inset-0 z-20 flex items-end justify-center">
           <div className="overlay-card pointer-events-auto max-h-full w-full max-w-md overflow-auto rounded-3xl border border-line bg-surface p-4">
             <p className="text-xs font-medium tracking-widest text-muted uppercase">
@@ -896,12 +975,20 @@ export function FlightScene() {
                 <p className="mt-4 mb-2 text-xs font-medium text-muted">Controls</p>
                 <ControlPicker value={controls} onChange={chooseControls} />
                 <ControlsHelp mode={controls} />
+                {isSoftwareRenderer(gpu) ? <SoftwareNotice /> : null}
                 <button
                   type="button"
                   className="press mt-5 h-11 w-full rounded-lg bg-accent text-sm font-medium text-accent-fg"
                   onClick={start}
                 >
                   Start flight
+                </button>
+                <button
+                  type="button"
+                  className="press mt-2 h-11 w-full rounded-lg border border-line bg-bg text-sm font-medium text-fg"
+                  onClick={startBenchmark}
+                >
+                  Test graphics speed
                 </button>
               </>
             )}

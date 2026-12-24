@@ -85,6 +85,18 @@ export function createGovernor(startLevel = 0, maxLevel = PERF_LEVELS.length - 1
     get target() {
       return Math.min(TARGET_FPS, 1000 / displayInterval);
     },
+    /** Learn the display's refresh rate from callbacks where nothing is being drawn. */
+    observe(rafDelta: number) {
+      if (rafDelta > 0) minEver = Math.min(minEver, rafDelta);
+    },
+    /** Start over with a different set of levels, keeping what is known about the display. */
+    configure(now: number, start: number, max: number) {
+      level = start;
+      maxLevel = max;
+      best = 0;
+      raisedAt = -Infinity;
+      restart(now);
+    },
     /** Call after a pause, tab switch or settings change so the hiccup isn't counted. */
     reset(now: number) {
       restart(now);

@@ -34,9 +34,8 @@ import {
   WebGLRenderer,
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { PRESETS, type Quality } from "./quality";
 import { HEIGHT_STOPS, WATER, WORLD, heightAt } from "./terrain";
-
-export type Quality = "high" | "low";
 
 export type World = {
   renderer: WebGLRenderer;
@@ -59,6 +58,7 @@ export type World = {
   stars: Points;
   starsMat: PointsMaterial;
   clouds: Group;
+  cloudMesh: InstancedMesh;
   cloudMat: MeshLambertMaterial;
   fog: FogExp2;
   night: boolean;
@@ -68,9 +68,6 @@ export type World = {
 
 const SEGMENTS = 150;
 const WATER_SIZE = 1600;
-const WATER_SEGMENTS = 160;
-const WATER_STEP = WATER_SIZE / WATER_SEGMENTS;
-const SHADOW_RANGE = 70;
 
 /** Sun / moon offsets from the craft. The visible disc sits along the same direction. */
 const SUN_DAY = new Vector3(96, 86, 28);
@@ -402,8 +399,8 @@ function buildWater() {
         transformed.z += wave;`,
       );
   };
-  const geo = new PlaneGeometry(WATER_SIZE, WATER_SIZE, WATER_SEGMENTS, WATER_SEGMENTS);
-  const water = new Mesh(geo, mat);
+  // setQuality gives it its real geometry.
+  const water = new Mesh(new PlaneGeometry(WATER_SIZE, WATER_SIZE), mat);
   water.rotation.x = -Math.PI / 2;
   water.position.y = WATER;
   water.receiveShadow = true;
@@ -444,10 +441,6 @@ export function createWorld(
   const sun = new DirectionalLight("#ffe6c4", 1.75);
   sun.position.set(80, 140, 40);
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -SHADOW_RANGE;
-  sun.shadow.camera.right = SHADOW_RANGE;
-  sun.shadow.camera.top = SHADOW_RANGE;
-  sun.shadow.camera.bottom = -SHADOW_RANGE;
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 400;
   sun.shadow.bias = -0.0004;
@@ -463,7 +456,6 @@ export function createWorld(
   const solidMat = new MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const wireMat = new MeshBasicMaterial({ vertexColors: true, wireframe: true });
   const terrain = new Mesh(buildTerrain(), solidMat);
-  terrain.castShadow = true;
   terrain.receiveShadow = true;
   scene.add(terrain);
 
@@ -541,7 +533,6 @@ export function createWorld(
   }
   cloudMesh.instanceMatrix.needsUpdate = true;
   cloudMesh.frustumCulled = false;
-  cloudMesh.castShadow = true;
   clouds.add(cloudMesh);
   scene.add(clouds);
 
@@ -596,6 +587,7 @@ export function createWorld(
     stars,
     starsMat,
     clouds,
+    cloudMesh,
     cloudMat,
     fog,
     night: false,
@@ -625,14 +617,41 @@ export function createWorld(
   return world;
 }
 
-/** High: soft shadows and full resolution. Low: no shadows, fewer pixels. */
+/** Applies a preset. See PRESETS for what each one draws. */
 export function setQuality(world: World, quality: Quality) {
+  const preset = PRESETS[quality];
   world.quality = quality;
-  setShadows(world, quality === "high");
+
+  world.terrain.castShadow = preset.sceneryShadows;
+  world.cloudMesh.castShadow = preset.sceneryShadows;
+  const view = world.sun.shadow.camera;
+  view.left = view.bottom = -preset.shadowRange;
+  view.right = view.top = preset.shadowRange;
+  view.updateProjectionMatrix();
+
+  const water = world.water.geometry as PlaneGeometry;
+  if (water.parameters.widthSegments !== preset.waterSegments) {
+    water.dispose();
+    world.water.geometry = new PlaneGeometry(
+      WATER_SIZE,
+      WATER_SIZE,
+      preset.waterSegments,
+      preset.waterSegments,
+    );
+  }
+
+  setShadowMapSize(world, preset.shadowMapSize);
+}
+
+/** Name of the graphics chip as the browser reports it; empty when it won't say. */
+export function graphicsName(world: World) {
+  const gl = world.renderer.getContext();
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "");
 }
 
 /** Turns shadow drawing on or off; materials recompile once when it changes. */
-export function setShadows(world: World, shadows: boolean) {
+function setShadows(world: World, shadows: boolean) {
   if (world.renderer.shadowMap.enabled !== shadows) {
     world.renderer.shadowMap.enabled = shadows;
     world.scene.traverse((obj) => {
@@ -644,9 +663,11 @@ export function setShadows(world: World, shadows: boolean) {
   world.sun.castShadow = shadows;
 }
 
+/** Size 0 turns shadows off. */
 export function setShadowMapSize(world: World, size: number) {
+  setShadows(world, size > 0);
   const shadow = world.sun.shadow;
-  if (shadow.mapSize.x === size) return;
+  if (size === 0 || shadow.mapSize.x === size) return;
   shadow.mapSize.set(size, size);
   shadow.map?.dispose();
   shadow.map = null;
@@ -655,7 +676,8 @@ export function setShadowMapSize(world: World, size: number) {
 /** `scale` comes from the frame-rate governor and trims resolution on slow devices. */
 export function pixelRatioFor(quality: Quality, width: number, scale = 1) {
   const dpr = window.devicePixelRatio || 1;
-  const cap = quality === "low" ? (width < 800 ? 1 : 1.25) : width < 800 ? 1.75 : 2;
+  const preset = PRESETS[quality];
+  const cap = width < 800 ? preset.pixelRatioNarrow : preset.pixelRatioWide;
   return Math.max(0.5, Math.min(dpr, cap) * scale);
 }
 
@@ -667,7 +689,7 @@ export function updateWorld(world: World, focus: Vector3, time: number) {
   const offset = world.night ? SUN_NIGHT : SUN_DAY;
 
   // Snap the shadow camera to whole shadow texels so edges don't shimmer while flying.
-  const texel = (SHADOW_RANGE * 2) / world.sun.shadow.mapSize.x;
+  const texel = (world.sun.shadow.camera.right * 2) / world.sun.shadow.mapSize.x;
   const fx = Math.round(focus.x / texel) * texel;
   const fz = Math.round(focus.z / texel) * texel;
   world.sun.position.set(fx + offset.x, focus.y + offset.y, fz + offset.z);
@@ -681,8 +703,9 @@ export function updateWorld(world: World, focus: Vector3, time: number) {
   world.stars.position.set(cam.x, 0, cam.z);
 
   // Water follows the camera in whole grid steps; waves are in world space so they don't slide.
-  world.water.position.x = Math.round(cam.x / WATER_STEP) * WATER_STEP;
-  world.water.position.z = Math.round(cam.z / WATER_STEP) * WATER_STEP;
+  const cell = WATER_SIZE / PRESETS[world.quality].waterSegments;
+  world.water.position.x = Math.round(cam.x / cell) * cell;
+  world.water.position.z = Math.round(cam.z / cell) * cell;
   (world.waterMat.userData.time as { value: number }).value = time;
 }
 
